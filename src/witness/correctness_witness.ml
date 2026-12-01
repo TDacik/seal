@@ -22,13 +22,16 @@ let yaml_location stmt =
        "column",    `Float (Float.of_int (Filepos.column pos));*)
     ]
 
+let yaml_file_loc loc =
+  `A [`O [("file_name", `String (Filepath.to_string_abs (Filepos.path @@ fst loc)))]]
+
 let yaml_invariant stmt state =
   `O
     [
       ( "invariant",
         `O
           [
-            ("type", `String "loop_memory_invariant");
+            ("type", `String "loop_invariant");
             ("location", yaml_location stmt);
             ("value", `String (SL2C.convert_state state));
             ("format", `String "ext_c_expression");
@@ -55,15 +58,17 @@ let mk_predicate pred =
             ("parameters", `A (List.map yaml_params pred.params));
             ("definition", `String pred.definition);
             ("format", `String "ext_c_expression");
-            ("location", yaml_loc pred.origin_stmt);
+            ("locations", yaml_file_loc pred.origin_stmt);
           ] );
     ]
 
 let mk_predicates predicates = List.map mk_predicate predicates
 
 let mk_witness results =
-  let specification = "G valid-free && G valid-deref && G valid-memtrack" in
-
+  let valid_free = "CHECK( init(main()), LTL(G valid-free) ) " in
+  let valid_deref = "CHECK( init(main()), LTL(G valid-deref) ) " in
+  let valid_memtrack = "CHECK( init(main()), LTL(G valid-memtrack) )" in
+  let specification = valid_free ^ valid_deref ^ valid_memtrack in
   let data_model = get_data_model () in
   let files = get_files_with_hashes () in
 
@@ -87,7 +92,7 @@ let mk_witness results =
   let metadata () =
     `O
       [
-        ("format_version", `String "2.2");
+        ("format_version", `String "2.4");
         ("uuid", `String (get_uuid ()));
         ("creation_time", `String (current_time ()));
         ("producer", producer_yaml);

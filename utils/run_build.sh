@@ -1,18 +1,15 @@
 #!/usr/bin/bash
 
-SEAL_DIR=$(realpath .)
-SWITCH="ocaml-variants.5.4.0+options ocaml-option-flambda"
+set -euo pipefail
 
-# Cleanup
-rm -rf svcomp/_opam
-rm -rf /tmp/_opam
+SEAL_DIR=$(realpath .)
+SWITCH="ocaml-variants.5.5.0+options ocaml-option-flambda"
 
 cd /tmp
 opam switch create . $SWITCH
 
 ## Install SEAL
 opam install -y --working-dir "$SEAL_DIR"
-
 
 ## Prune switch
 ##
@@ -91,4 +88,4 @@ find _opam -type f -name '*.so' -exec strip --strip-unneeded {} +
 find _opam -type f -name '*.cmxs' -exec strip --strip-unneeded {} +
 strip --strip-unneeded _opam/bin/frama-c
 
-mv /tmp/_opam "$SEAL_DIR/svcomp"
+mv /tmp/_opam $SEAL_DIR

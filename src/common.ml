@@ -23,11 +23,23 @@ let is_fresh_var (var : SL.Variable.t) : bool =
 let is_nondet_var (var : SL.Variable.t) : bool =
   String.starts_with (SL.Variable.get_name var) ~prefix:"_nondet"
 
+let is_unknown_var (var : SL.Variable.t) : bool =
+  String.starts_with (SL.Variable.get_name var) ~prefix:"_unknown"
+
+let is_hack_var (var : SL.Variable.t) : bool =
+  String.starts_with (SL.Variable.get_name var) ~prefix:"HACK"
+
+let is_func_return_var (var : SL.Variable.t) : bool =
+  String.starts_with (SL.Variable.get_name var) ~prefix:"func_return"
+
+let is_seal_var (var : SL.Variable.t) : bool =
+  is_nondet_var var || is_unknown_var var || is_hack_var var
+
 let is_anchor_var (var : SL.Variable.t) : bool =
   String.contains (SL.Variable.get_name var) '$'
 
-let list_count (elem : 'a) (list : 'a List.t) : int =
-  list |> List.filter (( = ) elem) |> List.length
+let list_count (equal : 'a -> 'a -> bool) (elem : 'a) (list : 'a List.t) : int =
+  list |> List.filter (equal elem) |> List.length
 
 (** Maps a function on each pair in list, if the function returns [Some], the
     pair of values is replaced by the returned value, otherwise the pair is left

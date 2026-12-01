@@ -37,6 +37,7 @@ type nls = {
 [@@deriving compare, equal]
 
 type pto_target =
+  | Void of SL.Variable.t * Z.t
   | LS_t of sll_info * SL.Variable.t
   | DLS_t of dll_info * SL.Variable.t * SL.Variable.t
   | NLS_t of nll_info * SL.Variable.t * SL.Variable.t
@@ -61,8 +62,10 @@ type t = atom List.t [@@deriving compare, equal]
 (* Exceptions used to report bugs in the analyzed program *)
 type bug_type =
   | Invalid_memtrack of atom * t
+  | Invalid_memcleanup of atom * t
   | Invalid_deref of var * t
   | Invalid_free of var * t
+  | Assertion_failure
 
 exception Bug of bug_type * Filepos.t
 
@@ -113,6 +116,8 @@ let atom_to_string : atom -> 'a =
       vars |> List.map v |> String.concat " = " |> Format.sprintf "(%s)"
   | Distinct (lhs, rhs) -> Format.sprintf "(%s != %s)" (v lhs) (v rhs)
   | Freed var -> "freed(" ^ v var ^ ")"
+  | PointsTo (src, Void (var, size)) ->
+      Format.sprintf "(%s -> void[%s, %s])" (v src) (v var) (Z.to_string size)
   | PointsTo (src, LS_t (_, next)) ->
       Format.sprintf "(%s -> %s)" (v src) (v next)
   | PointsTo (src, DLS_t (_, next, prev)) ->
@@ -139,6 +144,7 @@ let atom_to_string : atom -> 'a =
 let pp_pto_target fmt target =
   let pp_var = SL.Variable.pp in
   match target with
+  | Void (var, size) -> Format.fprintf fmt "void[%a, %s]" pp_var var (Z.to_string size)
   | LS_t (_, next) -> Format.fprintf fmt "LS(next: %a)" pp_var next
   | DLS_t (_, next, prev) ->
       Format.fprintf fmt "DLS(next: %a, prev: %a)" pp_var next pp_var prev
@@ -172,12 +178,16 @@ let pp_bug_type (fmt : Format.formatter) (bug_type : bug_type) =
   | Invalid_memtrack (atom, f) ->
       Format.fprintf fmt "Invalid_memtrack: atom '%a' in formula '%a'" pp_atom
         atom pp_formula f
+  | Invalid_memcleanup (atom, f) ->
+      Format.fprintf fmt "Invalid cleanup: atom '%a' in formula '%a'" pp_atom
+        atom pp_formula f
   | Invalid_deref (var, f) ->
       Format.fprintf fmt "Invalid_deref: var '%a' in formula '%a'"
         SL.Variable.pp var pp_formula f
   | Invalid_free (var, f) ->
       Format.fprintf fmt "Invalid_free: var '%a' in formula '%a'" SL.Variable.pp
         var pp_formula f
+  | Assertion_failure -> Format.fprintf fmt "Assertion violated"
 
 (** Variables *)
 
@@ -187,6 +197,7 @@ let get_vars (f : t) : var list =
       | Eq vars -> vars
       | Distinct (lhs, rhs) -> [ lhs; rhs ]
       | Freed var -> [ var ]
+      | PointsTo (src, Void _) -> [ src ]
       | PointsTo (src, LS_t (_, next)) -> [ src; next ]
       | PointsTo (src, DLS_t (_, next, prev)) -> [ src; next; prev ]
       | PointsTo (src, NLS_t (_, top, next)) -> [ src; next; top ]
@@ -203,12 +214,13 @@ let get_fresh_vars (f : t) : var list =
   f |> get_vars |> List.filter is_fresh_var
 
 let subsitute_in_atom (old_var : var) (new_var : var) : atom -> atom =
-  let v (var : var) : var = if var = old_var then new_var else var in
+  let v (var : var) : var = if SL.Variable.equal var old_var then new_var else var in
 
   function
   | Eq vars -> Eq (List.map v vars)
   | Distinct (lhs, rhs) -> Distinct (v lhs, v rhs)
   | Freed var -> Freed (v var)
+  | PointsTo (src, Void (var, size)) -> PointsTo (v src, Void (v var, size))
   | PointsTo (src, LS_t (info, next)) -> PointsTo (v src, LS_t (info, v next))
   | PointsTo (src, DLS_t (info, next, prev)) ->
       PointsTo (v src, DLS_t (info, v next, v prev))
@@ -270,7 +282,7 @@ let get_equiv_classes : t -> var list list =
   List.filter_map (function Eq list -> Some list | _ -> None)
 
 let find_equiv_class (var : var) (f : t) : var list option =
-  f |> get_equiv_classes |> List.filter (List.mem var) |> function
+  f |> get_equiv_classes |> List.filter (BatList.mem_cmp SL.Variable.compare var) |> function
   | [] -> None
   | xs -> Some (SL.Variable.MonoList.unique @@ List.concat xs)
 
@@ -284,10 +296,10 @@ let remove_equiv_class (equiv_class : var list) (f : t) =
   remove_atom (Eq equiv_class) f
 
 let is_eq (lhs : var) (rhs : var) (f : t) : bool =
-  if lhs = rhs then true
+  if SL.Variable.equal lhs rhs then true
   else
     f |> find_equiv_class lhs
-    |> Option.map (List.exists (( = ) rhs))
+    |> Option.map (List.exists (SL.Variable.equal rhs))
     |> Option.value ~default:false
 
 (** Spatial atoms *)
@@ -299,19 +311,19 @@ let is_spatial_atom : atom -> bool = function
 let get_spatial_atoms : t -> t = List.filter is_spatial_atom
 
 let is_spatial_source (src : var) : atom -> bool = function
-  | PointsTo (var, _) -> src = var
-  | LS ls -> ls.first = src
-  | DLS dls -> dls.first = src || dls.last = src
-  | NLS nls -> nls.first = src
+  | PointsTo (var, _) -> SL.Variable.equal src var
+  | LS ls -> SL.Variable.equal ls.first src
+  | DLS dls -> SL.Variable.equal dls.first src || SL.Variable.equal dls.last src
+  | NLS nls -> SL.Variable.equal nls.first src
   | Predicate (_, x :: _) ->
       SL.Variable.equal x src (* TODO: make sure that x is always root *)
   | _ -> false
 
 let is_spatial_source_first (src : var) : atom -> bool = function
-  | PointsTo (var, _) -> src = var
-  | LS ls -> ls.first = src
-  | DLS dls -> dls.first = src
-  | NLS nls -> nls.first = src
+  | PointsTo (var, _) -> SL.Variable.equal src  var
+  | LS ls -> SL.Variable.equal ls.first src
+  | DLS dls -> SL.Variable.equal dls.first src
+  | NLS nls -> SL.Variable.equal nls.first src
   | Predicate (_, x :: _) ->
       SL.Variable.equal x src (* TODO: make sure that x is always root *)
   | _ -> false
@@ -410,11 +422,23 @@ let change_pto_target (src : var) (field : Types.field_type) (new_target : var)
     | Prev, DLS_t (info, next, _) -> DLS_t (info, next, new_target)
     | Top, NLS_t (info, _, next) -> NLS_t (info, new_target, next)
     | Other field, Generic vars ->
-        Generic
+        let matches = ref 0 in
+        let values =
           (List.map
              (fun ((field', _) as old) ->
-               if String.equal field field' then (field', new_target) else old)
-             vars)
+               if String.equal field field' then
+                 let _ = incr matches in
+                 (field', new_target)
+               else old)
+          vars)
+        in
+        (match !matches with
+        | 1 -> Generic values
+        | 0 -> Common.fail "Cannot find field %s among %s"
+                 field (String.concat ", " @@ List.map fst vars)
+        | _ -> Common.fail "Multiple matches of field %s among %s"
+                 field (String.concat ", " @@ List.map fst vars)
+        )
     | field, old_struct ->
         Self.abort "Field %a is not compatible with struct %a"
           Types.pp_field_type field pp_pto_target old_struct
@@ -453,7 +477,7 @@ let add_eq (lhs : var) (rhs : var) (f : t) : t =
 
   match (lhs_class, rhs_class) with
   (* both variables are already in the same equiv class - do nothing *)
-  | Some lhs_class, Some rhs_class when lhs_class = rhs_class -> f
+  | Some lhs_class, Some rhs_class when SL.Variable.MonoList.equal lhs_class rhs_class -> f
   (* each variable is already in a different equiv class - merge classes *)
   | Some lhs_class, Some rhs_class when are_compatible ->
       f
@@ -541,11 +565,9 @@ let remove_int_val (var : var) : t -> t =
 let update_int_eq (var : var) (value : int) (f : t) : t =
   match get_int_val_opt var f with
   | _ when not @@ Config.Int_domain.get () -> f
-  | _ when abs value > abs @@ Config.Max_int_value.get () ->
-      remove_int_val var f
   | Some _ ->
       List.map
-        (function IntEq (v, _) when var = v -> IntEq (v, value) | a -> a)
+        (function IntEq (v, _) when SL.Variable.equal var v -> IntEq (v, value) | a -> a)
         f
   | None -> add_atom (IntEq (var, value)) f
 
@@ -572,8 +594,9 @@ let split_by_reachability (vars : var list) (f : t) : t * t =
     List.fold_left split_by_reachability_from ([], f) vars
   in
 
+  let globals = get_vars f |> List.filter GlobalInfo.is_global in
   (* always include the function args and nil so that they remain in equiv classes *)
-  let reachable_vars = (nil :: vars) @ get_vars reachable_spatials in
+  let reachable_vars = (nil :: vars) @ globals @ get_vars reachable_spatials in
 
   let reachable_equiv_classes =
     rest |> get_equiv_classes
@@ -611,7 +634,7 @@ let split_by_reachability (vars : var list) (f : t) : t * t =
 let count_relevant_occurences (var : var) (f : t) : int =
   f
   |> List.filter (function Distinct _ | Freed _ -> false | _ -> true)
-  |> get_vars |> Common.list_count var
+  |> get_vars |> Common.list_count SL.Variable.equal var
 
 (** Converts a formula into a canonical form by sorting variables and atoms *)
 let canonicalize ?(rename_fresh = true) (f : t) : t =

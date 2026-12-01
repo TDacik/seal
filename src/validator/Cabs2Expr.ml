@@ -50,19 +50,24 @@ let rec convert_term e =
   | VARIABLE name when String.equal name "NULL" -> SL.Term.nil
   | VARIABLE name -> convert_var name
 
-  | CONSTANT (CONST_INT  i) -> SL.Term.mk_smt @@ SMT.Bitvector.mk_const_of_int (int_of_string i) (* TODO *) 32
-  (*| CONSTANT (CONST_BOOL b) -> SL.Term.mk_smt @@ SMT.Boolean.mk_const b*)
+  | CONSTANT (CONST_INT i) ->
+    (* TODO: correct size *)
+    SL.Term.mk_smt @@ SMT.Bitvector.mk_const_of_int (int_of_string i) 32
+
+  | UNARY (MINUS, {expr_node = CONSTANT (CONST_INT i); _}) ->
+    (* TODO: correct size *)
+    SL.Term.mk_smt @@ SMT.Bitvector.mk_const_of_int (0 - int_of_string i) 32
+
   | CONSTANT _ -> failwith "unsupported constant"
 
   (* Dereference *)
   | UNARY (MEMOF, e) ->
     let e = convert_term e in
-    let field =
-      SL.Term.get_sort e
-      |> (fun sort -> HeapSort.find_target sort !heap_sort)
-      |> StructDef.get_fields
-      |> List.hd (* TODO: Check that this is indeed boxed type *)
-    in
+    let sort = SL.Term.get_sort e in
+    let structure = Types.get_struct_def sort in
+    let sort = Field.get_sort @@ List.hd structure.fields in
+    let name = Types.ghost_wrapper_field_name sort in
+    let field = Field.mk name sort in
     SL.Term.mk_heap_term field e
 
   | BINARY (op, _, _) -> Config.Self.fatal "binary: %a" Cabs.pp_binary_operator op
@@ -74,12 +79,12 @@ let rec convert_term e =
   | MEMBEROF _ -> failwith "memberof"
   | MEMBEROFPTR (base, field) ->
     let base = convert_term base in
-    let field =
-      SL.Term.get_sort base
-      |> (fun sort -> HeapSort.find_target sort !heap_sort)
-      |> StructDef.find_field (fun f -> (Field.show f) = field)
-    in
-    SL.Term.mk_heap_term field base
+    let sort = SL.Term.get_sort base in
+    (try
+      let structure = Types.get_struct_def sort in
+      let field = StructDef.find_field (fun f -> String.equal field (Field.show f)) structure in
+      SL.Term.mk_heap_term field base
+     with Not_found -> Config.Self.fatal "Cannot find field: %s" field)
 
   | CALL (fn, [what; where], _) when expr_name_equal "at" fn ->
     if expr_name_equal "Pre" where then
@@ -97,7 +102,7 @@ let rec convert e =
     let e1 = convert_term e1 in
     let field =
       SL.Term.get_sort e1
-      |> (fun sort -> HeapSort.find_target sort !heap_sort)
+      |> Types.get_struct_def
       |> StructDef.get_fields
       |> List.hd (* TODO: Check that this is indeed boxed type *)
     in
@@ -110,14 +115,16 @@ let rec convert e =
   | BINARY (AND, e1, e2) -> SL.mk_and @@ List.map convert [e1; e2]
   | BINARY (OR, e1, e2) -> SL.mk_or @@ List.map convert [e1; e2]
 
-  | CALL (exp, [base_e; _], _) when expr_name_equal "canAccess" exp ->
-    (* TODO: check size *)
-    let base = convert_term base_e in
-    let sort = SL.Term.get_sort base in
-    let cons = Types.get_struct_def sort in
-    let fields = StructDef.get_fields cons in
-    let rhs = List.map (fun f -> SL.Term.mk_fresh_var "e" @@ Field.get_sort f) fields in
-    SL.mk_pto_struct base cons rhs
+  | CALL (exp, [base_e; size_e], _) when expr_name_equal "canAccess" exp ->
+    (match size_e.expr_node with
+    | CONSTANT (CONST_INT "1")->
+      let base = convert_term base_e in
+      let sort = SL.Term.get_sort base in
+      let cons = Types.get_struct_def sort in
+      let fields = StructDef.get_fields cons in
+      let rhs = List.map (fun f -> SL.Term.mk_fresh_var "e" @@ Field.get_sort f) fields in
+      SL.mk_pto_struct base cons rhs
+    | _ -> Common.unsupported "Array in witness")
 
   | CALL (exp, _, _) when expr_name_equal "canAccess" exp ->
     Config.Self.fatal "\\canAcess expects two parameters"

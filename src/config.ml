@@ -18,15 +18,19 @@ module Dump_queries = Self.False (struct
   let help = "Dump Astral queries to 'astral_queries' directory."
 end)
 
-module Abstraction_mode = Self.Enum (struct
-  let option_name = "-seal-abstraction"
-  let help = "TODO"
+module Abstraction = struct
+  include Self.Enum (struct
+    let option_name = "-seal-abstraction"
+    let help = "TODO"
 
-  type t = [ `Builtin | `Synthesis ]
+    type t = [ `None | `Builtin | `Synthesis ]
 
-  let default = `Builtin
-  let values = [ (`Builtin, "builtin"); (`Synthesis, "synthesis") ]
-end)
+    let default = `Builtin
+    let values = [ (`Builtin, "builtin"); (`Synthesis, "synthesis"); (`None, "none") ]
+  end)
+
+  let is_builtin () = get () = `Builtin
+end
 
 module Edge_abstraction = Self.False (struct
   let option_name = "-seal-edge-abstraction"
@@ -130,13 +134,37 @@ module Max_int_value = Self.Int (struct
       default
 end)
 
-module Check_memcleanup = Self.True (struct
+module Check_memcleanup = Self.False (struct
   let option_name = "-seal-memcleanup"
 
   let help =
     "Report memory leaks for blocks that remain reachable but are not \
      explicitly freed when program terminates."
 end)
+
+module Specification = struct
+  include Self.Enum (struct
+    let option_name = "-seal-check"
+    let help = "Property to be checked (default all supported)"
+    type t = [ `All | `MemSafety | `MemCleanup | `Assertions ]
+    let default = `All
+    let values = [
+      (`All, "all");
+      (`MemSafety, "mem-safety");
+      (`MemCleanup, "mem-cleanup");
+      (`Assertions, "assertions")
+    ]
+  end)
+
+  let check_assertions () = match get () with
+    | `All | `Assertions -> true
+    | _ -> false
+
+  let check_memcleanup () = match get () with
+    | `All | `MemCleanup -> true
+    | _ -> Check_memcleanup.get ()
+
+end
 
 module Output_witness = Self.Filepath (struct
   let option_name = "-seal-witness"
@@ -145,6 +173,15 @@ module Output_witness = Self.Filepath (struct
   let existence = Frama_c_kernel.Filepath.Indifferent
   let file_kind = "yml"
 end)
+
+module Popper_path = Self.Filepath (struct
+  let option_name = "-seal-popper-path"
+  let help = ""
+  let arg_name = "path"
+  let existence = Frama_c_kernel.Filepath.Must_exist
+  let file_kind = ""
+end)
+
 
 module Print_version = Self.False (struct
   let option_name = "-seal-version"
