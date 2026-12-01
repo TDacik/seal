@@ -36,23 +36,24 @@ let computeFirstPredecessor _ state = state
 (** Iterate through all formulas of new_state [phi], and each one that doesn't
     satisfy (phi => old) has to be added to [old]. If old is not changed, None
     is returned. *)
-let combinePredecessors _ ~old:(old_state : t) (new_state : t) : t option =
+let combinePredecessors stmt ~old:(old_state : t) (new_state : t) : t option =
   Async.yield ();
 
   let joined_state =
     Simplification.deduplicate_formulas @@ new_state @ old_state
   in
 
+  let comment = Format.asprintf "Join at line %d" (Common.stmt_line stmt) in
   let state_changed joined_state old_state =
     if Config.Simple_join.get () then
       List.for_all
         (fun joined_formula ->
           List.exists
             (fun old_formula ->
-              Astral_query.check_entailment [ joined_formula ] [ old_formula ])
+              Astral_query.check_entailment ~comment [ joined_formula ] [ old_formula ])
             old_state)
         joined_state
-    else Astral_query.check_entailment joined_state old_state
+    else Astral_query.check_entailment ~comment joined_state old_state
   in
 
   if state_changed joined_state old_state then (
@@ -70,7 +71,7 @@ let unknown_condition_reached = ref false
 
 (* Filter the formulas of [state] for each branch to only those,
    which are satisfiable in each of the branches *)
-let doGuard _ (condition : exp) (state : t) : t guardaction * t guardaction =
+let doGuard stmt (condition : exp) (state : t) : t guardaction * t guardaction =
   Async.yield ();
 
   let formulas =
@@ -116,8 +117,12 @@ let doGuard _ (condition : exp) (state : t) : t guardaction * t guardaction =
       formulas
     |> List.split
   in
-  let th = List.filter Astral_query.check_sat th in
-  let el = List.filter Astral_query.check_sat el in
+
+  let comment = Format.asprintf "Then branch at line %d" (Common.stmt_line stmt) in
+  let th = List.filter (Astral_query.check_sat ~comment) th in
+
+  let comment = Format.asprintf "Else branch at line %d" (Common.stmt_line stmt) in
+  let el = List.filter (Astral_query.check_sat ~comment) el in
 
   if List.is_empty th && List.is_empty el then failwith "Both branches dead"
   else ();

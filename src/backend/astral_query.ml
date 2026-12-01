@@ -39,7 +39,7 @@ let init () =
   let module C = (val !convertor) in
   Common.solver := Some (C.init ~dump_queries ~backend ~encoding ())
 
-let check_sat (formula : Formula.t) : bool =
+let check_sat ?comment (formula : Formula.t) : bool =
   let astral_formula = convert formula in
   let cache_input = Formula.canonicalize formula in
 
@@ -69,7 +69,7 @@ let check_sat (formula : Formula.t) : bool =
 
   result
 
-let check_entailment (lhs : Formula.state) (rhs : Formula.state) : bool =
+let check_entailment ?comment (lhs : Formula.state) (rhs : Formula.state) : bool =
   let cache_input =
     (Formula.canonicalize_state lhs, Formula.canonicalize_state rhs)
   in
