@@ -141,8 +141,8 @@ let rec convert e =
 
 
   | UNARY _ -> failwith "unary"
-  | BINARY (_, e1, e2) ->
-      Config.Self.fatal "%a\n%a" Cabs.pp_expression e1 Cabs.pp_expression e2
+  | BINARY (_, e1, e2) -> Config.Self.fatal "%a\n%a" Cabs.pp_expression e1 Cabs.pp_expression e2
+  | QUESTION (c, e_then, e_else) -> SL.mk_ite (convert c) (convert e_then) (convert e_else)
   | CAST _ -> failwith "cast"
   | PAREN e -> convert e
   | MEMBEROF _ -> failwith "memberof"
@@ -180,7 +180,7 @@ let get pos body ps cabs =
   let open CorrectnessWitness in
   params := ps;
   location := pos;
-  invariant := Some RawInvariant.{location = snd pos; raw_content = body; should_be_inductive = false (* not relevant *)};
+  invariant := Some RawInvariant.{location = snd pos; raw_content = body; should_be_inductive = false (* not relevant *); kind = LoopInvariant};
   heap_sort := Astral.Solver.get_heap_sort (Option.get !Common.solver);
   List.find_map (function
     | FUNDEF (_, name, block, _, _) when name_equal "main" name ->

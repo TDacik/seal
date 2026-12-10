@@ -72,6 +72,10 @@ let get_location yaml =
   let line = find_int "line" loc in
   (file, line)
 
+let get_location_with_fn yaml =
+  let file, loc = get_location @@ find "location" yaml in
+  let fn = find_string "function" yaml in
+  (file, loc, fn)
 (** *)
 
 let sort_of_c_type str =
@@ -86,6 +90,7 @@ let sort_of_c_type str =
     else
       let name = String.split_on_char ' ' str |> List.hd in
       Globals.Types.find_type Typedef name
+      |> Ast_types.unroll_deep
   in
   Types.sort_of_type @@ Cil_const.mk_tptr ctype
 
@@ -94,9 +99,16 @@ let parse_definition = ()
 (** *)
 
 let find_struct name =
-  let name = List.nth (String.split_on_char ' ' name) 1 in
-  try Globals.Types.find_type Logic_typing.Struct name
-  with _ -> failwith ("No structure: " ^ name)
+  if String.starts_with ~prefix:"struct" name then
+    let name = List.nth (String.split_on_char ' ' name) 1 in
+    try Globals.Types.find_type Logic_typing.Struct name
+    with _ -> failwith ("No structure: " ^ name)
+  else
+    let name = List.nth (String.split_on_char ' ' name) 0 in
+    try
+      Globals.Types.find_type Logic_typing.Typedef name
+      |> Ast_types.unroll_deep
+    with _ -> failwith ("No typedef: " ^ name)
 
 let get_types params =
   List.filter_map
@@ -146,34 +158,76 @@ let parse_logic_declarations yaml =
 
 (** {2 Parsing of invariants} *)
 
+(** TODO: handle the case of multiple loop statements
+          at the same line. *)
+
+let parse_invariant_aux kind invariant =
+  let file, line = get_location invariant in
+  let value = find_string "value" invariant in
+  let labels = find_list ~empty_default:true get_string "labels" invariant in
+  let invariant =
+    Invariant.{
+      kind = kind;
+      stmt = Option.get @@ WitnessUtils.find_stmt_by_line ~should_be_loop:true file line;
+      raw_content = value;
+      should_be_inductive = List.mem "inductive" labels;
+      content = ExprParser.parse (file, line) [] value;
+    }
+  in
+  Some (line, invariant)
+
 let parse_invariant = function
-  | `O [ (_, invariant) ] ->
-      let file, line = get_location invariant in
-      let value = find_string "value" invariant in
-      let labels =
-        find_list ~empty_default:true get_string "labels" invariant
-      in
-      let invariant =
-        Invariant.
-          {
-            location = line;
-            raw_content = value;
-            should_be_inductive = List.mem "inductive" labels;
-            content = ExprParser.parse (file, line) [] value;
-          }
-      in
-      (line, invariant)
+  | `O [ ("invariant", invariant) ] ->
+    (match find_string "type" invariant with
+    | "loop_invariant" -> parse_invariant_aux LoopInvariant invariant
+    | "location_invariant" -> parse_invariant_aux LocationInvariant invariant
+    | other -> raise @@ Exceptions.Unsupported ("Unsupported invariant type: " ^ other)
+    )
+  | `O [ ("contract", _) ] -> None
+  | `O [ (other, _) ] -> raise @@ Exceptions.Unsupported ("Unsupported content entry: " ^ other)
+  | _ -> assert false
+
+let parse_contract = function
+  | `O [ ("contract", c) ] ->
+    let file, line, fn = get_location_with_fn c in
+    let pre = ExprParser.parse (file, line) [] @@ find_string "requires" c in
+    let post = ExprParser.parse (file, line) [] @@ find_string "ensures" c in
+    let contract =
+      Contract.{
+        pre_condition = pre;
+        post_condition = post;
+        raw_pre_condition = "TODO";
+        raw_post_condition = "TODO";
+      }
+    in
+    Some (fn, contract)
+  | `O [ ("invariant", _) ] -> None
+  | `O [ (other, _) ] -> raise @@ Exceptions.Unsupported ("Unsupported content entry: " ^ other)
   | _ -> assert false
 
 let parse_invariants = function
-  | `A invariants -> List.map parse_invariant invariants |> InvariantMap.of_list
+  | `A invariants -> List.filter_map parse_invariant invariants |> InvariantMap.of_list
   | _ -> failwith "Expecting object list of invariants"
+
+let parse_contracts = function
+  | `A contracts -> List.filter_map parse_contract contracts |> ContractMap.of_list
+  | _ -> failwith "Expecting object list of contracts"
 
 let parse_invariant_set yaml =
   match yaml with
   | `O _ ->
       begin match Yaml.Util.find "content" yaml with
       | Ok (Some content) -> parse_invariants content
+      | Ok None -> failwith "Missing content invariant_set"
+      | Error (`Msg msg) -> failwith ("Yaml parser error: " ^ msg)
+      end
+  | _ -> failwith "Expecting object `invariant_set`"
+
+let parse_contract_set yaml =
+  match yaml with
+  | `O _ ->
+      begin match Yaml.Util.find "content" yaml with
+      | Ok (Some content) -> parse_contracts content
       | Ok None -> failwith "Missing content invariant_set"
       | Error (`Msg msg) -> failwith ("Yaml parser error: " ^ msg)
       end
@@ -188,8 +242,9 @@ let parse_yaml = function
       {
         predicates = parse_logic_declarations predicates;
         invariants = parse_invariant_set invariants;
+        contracts = parse_contract_set invariants;
       }
-  | _ -> failwith "Toplevel error"
+  | _ -> failwith "Toplevel error when parsing yaml witness"
 
 let parse path =
   path_ref := path;
