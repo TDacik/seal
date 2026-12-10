@@ -55,7 +55,7 @@ let drop_void (formula : Formula.t) : Formula.t =
     | _ -> true
   ) formula
 
-let check_sat (formula : Formula.t) : bool =
+let check_sat ?comment (formula : Formula.t) : bool =
   let formula = drop_void formula in
   let astral_formula = convert formula in
   let cache_input = Formula.canonicalize formula in
@@ -86,14 +86,13 @@ let check_sat (formula : Formula.t) : bool =
 
   result
 
-let check_entailment (lhs : Formula.state) (rhs : Formula.state) : bool =
+let check_entailment ?comment (lhs : Formula.state) (rhs : Formula.state) : bool =
   check_state lhs;
   check_state rhs;
 
   match InternalSolver.try_solve lhs rhs with
   | Some res -> res
   | None ->
-
 
   let cache_input =
     (Formula.canonicalize_state lhs, Formula.canonicalize_state rhs)
