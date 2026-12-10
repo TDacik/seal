@@ -20,6 +20,19 @@ let find_kf_by_line filename line : Kernel_function.t option =
       match acc with None when is_match filename kf line -> Some kf | _ -> acc)
     None
 
+let find_stmt_by_line ?(should_be_loop=false) filename line =
+  match find_kf_by_line filename line with
+  | Some kf ->
+    (match kf.fundec with
+     | Definition (fundec, _) ->
+       List.find_opt (fun stmt ->
+         (not @@ should_be_loop || Common.is_loop stmt)
+         && Int.equal line (Common.stmt_line stmt)
+       ) fundec.sallstmts
+     | _ -> None
+    )
+  | _ -> None
+
 let find_varinfo_by_name scope name =
   let kf =
     match scope with
