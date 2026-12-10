@@ -15,14 +15,18 @@ OPAM_SYMLINK = "/tmp/_opam"
 OPAM_PATH = os.path.join(SELF, "_opam")
 FRAMAC_BIN = os.path.join(SELF, "_opam/bin/frama-c")
 
-## New
-
 class Verdict(StrEnum):
     OK = "ok"
     INVALID_DEREF = "invalid-deref"
     INVALID_FREE = "invalid-free"
     INVALID_MEMTRACK = "invalid-memtrack"
     ASSERTION_VIOLATION = "assertion-violated"
+
+class ValidationVerdict(StrEnum):
+    VALIDATED = "validated"
+    REJECTED = "rejected"
+    WRONG = "wrong witness"
+    UNKNOWN = "unknown"
 
 class Property(StrEnum):
     VALID_MEMSAFETY = "valid-memsafety"
@@ -93,6 +97,21 @@ class Runner:
     def verdict_is_true(self, output):
         return self.read_verdict(output) == Verdict.OK
 
+    def read_validation_verdict(self, output):
+        if "Witness validated" in output:
+            return ValidationVerdict.VALIDATED
+        if "Witness rejected" in output:
+            return ValidationVerdict.REJECTED
+        return ValidationVerdict.UNKNOWN
+
+    def validation_verdict(self, output):
+        res = self.read_validation_verdict(output)
+        if res == ValidationVerdict.VALIDATED:
+            return True
+        if res == ValidationVerdict.REJECTED:
+            return False
+        return None
+
     def run_once(self, sources, options=[], result_filter=None, timeout=None):
         # fmt: off
         if self.property:
@@ -121,7 +140,7 @@ class Runner:
         except TimeoutExpired as to:
             return None, ""
 
-        res = self.verdict_is_true(process.stdout)
+        res = self.read_verdict(process.stdout)
         if result_filter is None or result_filter == res:
             return res, process.stdout
 
@@ -156,7 +175,7 @@ class Runner:
 
         print("Inconclusive")
 
-    def run_validation(self, args):
+    def run_validation_once(self, args, options=[], result_filter=None, timeout=None):
         cmd = [
             self.framac_path,
             "-seal",
@@ -168,10 +187,38 @@ class Runner:
             "-seal-svcomp-mode",
             "-seal-no-catch-exceptions",
             *args.sources,
+            *options,
         ]
 
-        process = run(cmd)
-        exit(process.returncode)
+        try:
+            print(f"[Seal driver] Running {" ".join(cmd)}")
+            process = run(cmd, timeout=timeout, stdout=PIPE, stderr=STDOUT, universal_newlines=True)
+        except TimeoutExpired as to:
+            return None, to
+
+        res = self.validation_verdict(process.stdout)
+
+        if result_filter is None or result_filter == res:
+            return res, process
+
+        return None, process
+
+    def run_validation(self, args):
+        # Try classic validation
+        print("[Seal driver] Running validation")
+        verdict1, res1= self.run_validation_once(args, result_filter=True)
+        if verdict1 is not None or res1.returncode != 0:
+            print(res1.stdout, end="")
+            return
+
+        # Try refutation strategy
+        print("[Seal driver] Validation not succesful, trying to refute witness")
+        verdict2, res2 = self.run_validation_once(args, options=["-seal-validation-mode", "refute"], result_filter=False)
+        if verdict2 is not None or not res2.returncode != 0:
+            print(res2.stdout, end="")
+            return
+
+        print("Validation inconclusive")
 
     def print_version(self):
         cmd = [self.framac_path, "-seal-version"]
