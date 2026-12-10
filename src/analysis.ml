@@ -232,11 +232,20 @@ let doStmt_validator (stmt : stmt) (orig_state : t) : t stmtaction =
           in
 
           let res = Astral2Seal.convert res in
-          SUse res
+          match Config.Validator.Strategy.get () with
+          | `Verify -> SUse res
+          | `Refute -> SDefault
         else raise @@ Exceptions.NotInvariant (orig_state, invariant))
       (* Fixpoint wasn't reached using user-provided invariant *)
         else raise @@ Exceptions.NotInductive invariant
-  | _ -> SDefault
+  | _ ->
+    match GlobalWitness.get_location_invariant stmt with
+    | Some invariant ->
+      let state = List.map Astral_query.convert orig_state in
+      if Astral_query.check_entailment' state invariant.content
+      then SDefault
+      else raise @@ Exceptions.NotInvariant (orig_state, invariant)
+    | None -> SDefault
 
 let doStmt (stmt : stmt) (state : t) : t stmtaction =
   if List.is_empty state then SDone

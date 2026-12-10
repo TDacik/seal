@@ -210,6 +210,14 @@ module Validator = struct
 
   let () = Parameter_customize.set_group group
 
+  module Strategy = Self.Enum (struct
+    let option_name = "-seal-validation-mode"
+    let help = ""
+    type t = [`Verify | `Refute]
+    let default = `Verify
+    let values = [(`Verify, "verify"); (`Refute, "refute")]
+  end)
+
   module EntailmentStrategy = Self.Enum (struct
     let option_name = "-seal-validator-entailment"
     let help = "Parse the witness only"
