@@ -212,19 +212,21 @@ let doStmt_validator (stmt : stmt) (orig_state : t) : t stmtaction =
         let _ = Self.debug ">> Rests : %s" (Astral.SL.show_list rests) in
         if Astral_query.check_entailment' state invariant.content then
           let _ = Self.debug "Invariant for line %d holds on entry" line in
+          let atoms frame =
+            match Astral.SL.view frame with
+            | Emp -> []
+            | Star psis -> psis
+            | _ when Astral.SL.is_atom frame -> [frame]
+            | _ -> assert false
+          in
           let common_frame =
-            match frames with
+            match List.map atoms frames with
             | [] -> []
-            | [ x ] -> [ x ]
             | f :: tl ->
                 List.filter
                   (fun atom ->
-                    List.for_all
-                      (fun frame' ->
-                        BatList.mem_cmp Astral.SL.compare atom
-                          (Astral.SL.get_operands frame'))
-                      tl)
-                  (Astral.SL.get_operands f)
+                    List.for_all (BatList.mem_cmp Astral.SL.compare atom) tl)
+                  f
           in
 
           let res =
