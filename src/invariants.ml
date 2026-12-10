@@ -35,11 +35,29 @@ let add stmt f =
     H.replace !self stmt (f @ current)
   else ()
 
+let deduplicate state =
+  let state = List.map Formula.drop_freed state in
+  List.fold_left (fun acc f ->
+    if List.exists (fun f' ->
+      let res = Astral_query.check_entailment [f] [f'] in
+      Config.Self.debug "Pruning check %a |= %a: %b\n" Formula.pp_formula f Formula.pp_formula f' res;
+      res
+      ) acc then acc
+    else
+      (* Remove surviving formulae subsumed by f *)
+      let acc' = List.filter (fun f' ->
+        let res = Astral_query.check_entailment [f'] [f] in
+        Config.Self.debug "Pruning check %a |= %a: %b\n" Formula.pp_formula f' Formula.pp_formula f res;
+        not res) acc
+      in
+      f :: acc'
+  ) [] state
+
 let get () =
   H.filter_map_inplace
-    (fun _ states -> Some (BatList.unique ~eq:Formula.equal states))
+    (fun _ state -> Some (BatList.unique ~eq:Formula.equal state))
     !self;
   H.filter_map_inplace
-    (fun _ states -> Some (Simplification.deduplicate_formulas states))
+    (fun _ state -> Some (deduplicate state))
     !self;
   !self

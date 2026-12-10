@@ -463,6 +463,9 @@ let pto_to_list : atom -> atom = function
       NLS { info; first; top; next; min_len = 1 }
   | other -> other
 
+let drop_freed f =
+  List.filter (function Freed _ -> false | _ -> true) f
+
 (** Pure atoms *)
 
 let add_eq (lhs : var) (rhs : var) (f : t) : t =
