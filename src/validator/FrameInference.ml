@@ -107,9 +107,14 @@ let is_reachable_atom g vars atom =
       else G.Path.check_path path_checker s t)
     worklist
 
-let process_frame atom =
+let process_frame modified atom =
+  let is_modified t =
+    List.exists (fun v -> SL.Term.equal t (SL.Term.of_var v)) modified
+  in
   match SL.view atom with
-  | Eq _ | Distinct _ -> [ atom ]
+  | Eq xs -> [SL.mk_eq @@ List.filter (fun t -> not @@ is_modified t) xs]
+  | Distinct xs when List.exists is_modified xs -> []
+  | Distinct _ -> [atom]
   | PointsTo (x, def, ys) ->
       let fields = MemoryModel.StructDef.get_fields def in
       List.map2 (fun f y -> SL.mk_eq2 (SL.Term.mk_heap_term f x) y) fields ys
@@ -121,7 +126,7 @@ let compute_reachable current modified =
   let reachable, unreachable =
     List.partition (is_reachable_atom g modified) atoms
   in
-  let unreachable = List.concat_map process_frame unreachable in
+  let unreachable = List.concat_map (process_frame modified) unreachable in
   ( SL.mk_exists es @@ SL.mk_star unreachable,
     SL.mk_exists es @@ SL.mk_star reachable )
 
