@@ -31,4 +31,5 @@ let try_solve lhs rhs =
   match try_solve (List.hd lhs) (List.hd rhs) with
   | None -> None
   | Some res ->
+    Config.Self.debug "Query solved by internal solver: %b" res;
     Some res
