@@ -137,10 +137,7 @@ let[@warning "-8"] convert f =
           (* ) *)
         in
         match nls.min_len with 0 -> nls_0 | 1 -> nls_1 | _ -> nls_2)
-    | IntEq (var, value) ->
-        SL.mk_eq2 (v var)
-          (SL.Term.mk_smt
-             (SMT.of_const (Constant.mk_bitvector_of_int value 32)))
+    | PureConstraint c -> SL.mk_pure c
     (* TODO: encode as pointsto or exclude altogether? *)
     | Ref (src, target) ->
         let struct_def = Types.get_struct_def @@ SL.Variable.get_sort src in

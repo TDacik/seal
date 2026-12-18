@@ -43,10 +43,6 @@ let convert_target c ys =
 let convert_atom phi =
   match SL.view phi with
   | Emp -> Formula.Eq [ Formula.nil; Formula.nil ]
-  | Eq [ x; y ] when is_const y ->
-      Formula.IntEq (convert_term x, convert_const y)
-  | Eq [ x; y ] when is_const x ->
-      Formula.IntEq (convert_term y, convert_const x)
   | Eq xs -> Formula.Eq (List.map convert_term xs)
   | Distinct [ x1; x2 ] -> Formula.Distinct (convert_term x1, convert_term x2)
   | PointsTo (x, c, [ y ]) when StructDef.is_lifted c ->
@@ -54,6 +50,7 @@ let convert_atom phi =
   | PointsTo (x, c, ys) -> Formula.PointsTo (convert_term x, convert_target c ys)
   | Predicate (name, ys, 0, _) ->
       Formula.Predicate (name, List.map convert_term ys)
+  | Pure c -> PureConstraint c
   | _ -> failwith ("TODO " ^ SL.show phi)
 
 let rec convert_sh phi =

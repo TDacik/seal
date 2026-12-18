@@ -53,7 +53,7 @@ type atom =
   | DLS of dls
   | NLS of nls
   | Predicate of String.t * SL.Variable.t List.t
-  | IntEq of SL.Variable.t * Int.t
+  | PureConstraint of SMT.t
   | Ref of SL.Variable.t * SL.Variable.t
 [@@deriving compare, equal]
 
@@ -138,7 +138,7 @@ let atom_to_string : atom -> 'a =
         (v nls.next)
   | Predicate (name, params) ->
       Format.sprintf "%s(%s)" name (String.concat "," @@ List.map v params)
-  | IntEq (var, value) -> Format.sprintf "(%s = %i)" (v var) value
+  | PureConstraint c -> Format.sprintf "%s" (SMT.show c)
   | Ref (src, target) -> Format.sprintf "ref(%s,%s)" (v src) (v target)
 
 let pp_pto_target fmt target =
@@ -206,7 +206,7 @@ let get_vars (f : t) : var list =
       | DLS dls -> [ dls.first; dls.last; dls.prev; dls.next ]
       | NLS nls -> [ nls.first; nls.top; nls.next ]
       | Predicate (_, params) -> params
-      | IntEq (var, _) -> [ var ]
+      | PureConstraint c -> List.map SL.Variable.of_smt @@ SMT.get_vars c
       | Ref (src, target) -> [ src; target ])
     f
 
@@ -242,7 +242,13 @@ let subsitute_in_atom (old_var : var) (new_var : var) : atom -> atom =
   | NLS nls ->
       NLS { nls with first = v nls.first; top = v nls.top; next = v nls.next }
   | Predicate (name, params) -> Predicate (name, List.map v params)
-  | IntEq (lhs, value) -> IntEq (v lhs, value)
+  | PureConstraint c when SL.Variable.is_pure old_var ->
+    PureConstraint (
+      SMT.substitute c
+        ~var:(SL.Variable.to_smt old_var)
+        ~by:(SMT.of_var @@ SL.Variable.to_smt new_var)
+      )
+  | PureConstraint c -> PureConstraint c
   | Ref (src, target) -> Ref (v src, v target)
 
 let substitute (f : t) ~(var : var) ~(by : var) : t =
@@ -528,6 +534,9 @@ let add_distinct (lhs : var) (rhs : var) (f : t) : t =
   | _, Some f -> f
   | _ -> f |> add_atom (Distinct (lhs, rhs))
 
+let add_pure_constraint formula pure =
+  (PureConstraint pure) :: formula
+
 (** Stack pointers *)
 
 let get_ref_opt (var : var) (f : t) : var option =
@@ -552,27 +561,6 @@ let update_ref (var : var) (target : var) (f : t) : t =
         | a -> a)
       f
   else add_atom (Ref (var, target)) f
-
-(** Integers *)
-
-let get_int_val_opt (var : var) : t -> int option =
-  List.find_map (function
-    | IntEq (v, value) when SL.Variable.equal var v -> Some value
-    | _ -> None)
-
-let get_int_val (var : var) (f : t) : int = get_int_val_opt var f |> Option.get
-
-let remove_int_val (var : var) : t -> t =
-  List.filter (function IntEq (v, _) -> var <> v | _ -> true)
-
-let update_int_eq (var : var) (value : int) (f : t) : t =
-  match get_int_val_opt var f with
-  | _ when not @@ Config.Int_domain.get () -> f
-  | Some _ ->
-      List.map
-        (function IntEq (v, _) when SL.Variable.equal var v -> IntEq (v, value) | a -> a)
-        f
-  | None -> add_atom (IntEq (var, value)) f
 
 (** Reachability *)
 
@@ -614,8 +602,11 @@ let split_by_reachability (vars : var list) (f : t) : t * t =
         | Distinct (lhs, rhs) ->
             SL.Variable.MonoList.mem lhs reachable_vars
             && SL.Variable.MonoList.mem rhs reachable_vars
-        | Freed var | IntEq (var, _) | Ref (var, _) ->
+        | Freed var | Ref (var, _) ->
             SL.Variable.MonoList.mem var reachable_vars
+        | PureConstraint c ->
+            let vars = List.map SL.Variable.of_smt @@ SMT.get_vars c in
+            not @@ (SL.Variable.MonoList.are_disjoint vars reachable_vars)
         | _ -> false)
       rest
   in
