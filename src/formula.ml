@@ -179,7 +179,7 @@ let pp_bug_type (fmt : Format.formatter) (bug_type : bug_type) =
       Format.fprintf fmt "Invalid_memtrack: atom '%a' in formula '%a'" pp_atom
         atom pp_formula f
   | Invalid_memcleanup (atom, f) ->
-      Format.fprintf fmt "Invalid cleanup: atom '%a' in formula '%a'" pp_atom
+      Format.fprintf fmt "Invalid memcleanup: atom '%a' in formula '%a'" pp_atom
         atom pp_formula f
   | Invalid_deref (var, f) ->
       Format.fprintf fmt "Invalid_deref: var '%a' in formula '%a'"
