@@ -45,18 +45,44 @@ let convert_var ?(prefix="") name =
       try SL.Term.of_var @@ List.find (fun v -> String.equal (SL.Variable.get_name v) name) !params
       with Not_found -> raise @@ Exceptions.UnknownVariable (Option.get !invariant, name)
 
+let convert_binop op lhs rhs = match op with
+  | ADD
+  | SUB
+  | MUL
+  | DIV
+  | MOD
+  | AND
+  | OR
+  | BAND
+  | BOR
+  | XOR
+  | SHL
+  | SHR
+  | EQ
+  | NE
+  | LT
+  | GT
+  | LE
+  | GE ->
+    Config.Self.fatal "binary: %a" Cabs.pp_binary_operator op
+
+  (* Witness expressions must be side-effect-free. *)
+  | ASSIGN | ADD_ASSIGN | SUB_ASSIGN | MUL_ASSIGN | DIV_ASSIGN | MOD_ASSIGN
+  | BAND_ASSIGN | BOR_ASSIGN | XOR_ASSIGN | SHL_ASSIGN | SHR_ASSIGN ->
+    raise @@ Exceptions.WitnessSyntaxError (
+      Format.asprintf "Expression contains an operator with side effect: %s"
+        (Cabs.show_binary_operator op)
+    )
+
 let rec convert_term e =
   match e.expr_node with
   | VARIABLE name when String.equal name "NULL" -> SL.Term.nil
   | VARIABLE name -> convert_var name
 
-  | CONSTANT (CONST_INT i) ->
-    (* TODO: correct size *)
-    SL.Term.mk_smt @@ SMT.Bitvector.mk_const_of_int (int_of_string i) 32
+  | CONSTANT (CONST_INT i) -> SL.Term.mk_smt @@ Encoding.integer @@ Z.of_string i
 
   | UNARY (MINUS, {expr_node = CONSTANT (CONST_INT i); _}) ->
-    (* TODO: correct size *)
-    SL.Term.mk_smt @@ SMT.Bitvector.mk_const_of_int (0 - int_of_string i) 32
+    SL.Term.mk_smt @@ SMT.Bitvector.mk_neg @@ Encoding.integer @@ Z.of_string i
 
   | CONSTANT _ -> failwith "unsupported constant"
 
@@ -70,7 +96,8 @@ let rec convert_term e =
     let field = Field.mk name sort in
     SL.Term.mk_heap_term field e
 
-  | BINARY (op, _, _) -> Config.Self.fatal "binary: %a" Cabs.pp_binary_operator op
+  | BINARY (op, lhs, rhs) ->
+    convert_binop op (convert_term lhs) (convert_term rhs)
 
   | INDEX (_, _) -> failwith "index"
 
@@ -96,6 +123,11 @@ let rec convert_term e =
 
   | _ -> failwith @@ Format.asprintf "Unknown term: %a" Cprint.print_expression e
 
+and convert_smt e =
+  match SL.Term.view @@ convert_term e with
+  | SL.Term.SmtTerm t -> t
+  | _ -> Config.Self.fatal "Expected an integer expression: %a" Cprint.print_expression e
+
 let rec convert e =
   match e.expr_node with
   | BINARY (EQ, {expr_node = UNARY (MEMOF, e1); _}, e2) ->
@@ -114,6 +146,11 @@ let rec convert e =
   | BINARY (NE, e1, e2) -> SL.mk_distinct @@ List.map convert_term [e1; e2]
   | BINARY (AND, e1, e2) -> SL.mk_and @@ List.map convert [e1; e2]
   | BINARY (OR, e1, e2) -> SL.mk_or @@ List.map convert [e1; e2]
+
+  | BINARY (LT, e1, e2) -> SL.mk_pure @@ SMT.Bitvector.mk_lesser (convert_smt e1) (convert_smt e2)
+  | BINARY (LE, e1, e2) -> SL.mk_pure @@ SMT.Bitvector.mk_lesser_eq (convert_smt e1) (convert_smt e2)
+  | BINARY (GT, e1, e2) -> SL.mk_pure @@ SMT.Bitvector.mk_greater (convert_smt e1) (convert_smt e2)
+  | BINARY (GE, e1, e2) -> SL.mk_pure @@ SMT.Bitvector.mk_greater_eq (convert_smt e1) (convert_smt e2)
 
   | CALL (exp, [base_e; size_e], _) when expr_name_equal "canAccess" exp ->
     (match size_e.expr_node with
