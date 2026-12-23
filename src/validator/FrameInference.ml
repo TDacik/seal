@@ -77,7 +77,7 @@ module G = struct
     | Eq xs ->
         BatList.cartesian_product xs xs
         |> List.fold_left (fun acc (x, y) -> add_edge acc x y) G.empty
-    | Distinct _ | Emp -> G.empty
+    | Distinct _ | Emp | Pure _ -> G.empty
     | PointsTo (x, _, ys) ->
         List.fold_left (fun acc y -> add_edge acc x y) G.empty ys
     | Predicate (_, xs, _, _) ->
