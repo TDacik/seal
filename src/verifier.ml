@@ -60,12 +60,13 @@ let compute_initial_state () =
       | None ->
           Formula.Eq [v; SL.Variable.nil] :: acc
       | Some (CInit (SingleInit exp)) ->
+          failwith "TODO" (*
           let formula', value  =
             match Interpretation.eval acc exp with
             | [x] -> x
             | _ -> assert false
           in
-          Formula.Eq [v; value] :: formula'
+          Formula.Eq [v; value] :: formula'*)
       | Some (CInit (CompoundInit _)) ->
         Config.Self.not_yet_implemented "TODO: compound init of %a" Cil_datatype.Varinfo.pretty var
 
@@ -79,14 +80,14 @@ let compute_initial_state () =
     else if Ast_types.is_integral var.vtype && not @@ is_frama_c_builtin var then
       let v = GlobalInfo.varinfo_to_var var in
       match init.init with
-      | None -> Formula.IntEq (v, 0) :: acc
+      | None -> failwith "Formula.IntEq (v, 0) :: acc"
       | Some (CInit (SingleInit exp)) ->
-          let formula', value  =
+          failwith "TODO" (*let formula', value  =
             match Interpretation.eval acc exp with
             | [x] -> x
             | _ -> assert false
           in
-          Formula.Eq [v; value] :: formula'
+          Formula.Eq [v; value] :: formula'*)
       | _ -> failwith "TODO: int"
     else acc
   ) []
@@ -111,7 +112,7 @@ let run_analysis () =
   Func_call.merge_all_results ();
   produce_correctness_witness ();
 
-  if Config.Specification.check_memcleanup () && not @@ Config.Validator.is_enabled () 
+  if Config.Specification.check_memcleanup () && not @@ Config.Validator.is_enabled ()
   then check_memcleanup main else ()
 
 let verify () =
