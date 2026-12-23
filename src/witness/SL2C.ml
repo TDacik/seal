@@ -124,7 +124,7 @@ let unfold_atom = function
           Sort.loc_ls
       in
       []
-      |> add_atom (mk_pto_ls info first fresh_var)
+      |> add_atom (mk_pto_partial info.compinfo first [info.next_field, fresh_var])
       |> add_atom @@ mk_ls info fresh_var next 1
   | DLS { first; next; last; prev; min_len = 2; info } ->
       let fresh_next =
@@ -132,8 +132,9 @@ let unfold_atom = function
           (RichVar.convert @@ RichVar.mk_term first info.next_field.forig_name)
           SL_builtins.loc_dls
       in
+      let fields = [info.next_field, fresh_next; info.prev_field, prev] in
       []
-      |> add_atom (mk_pto_dls info first fresh_next prev)
+      |> add_atom (mk_pto_partial info.compinfo first fields)
       |> add_atom @@ mk_dls info fresh_next last first next 1
   | DLS { first; next; last; prev; min_len = 3; info } ->
       let fresh1 =
@@ -146,9 +147,11 @@ let unfold_atom = function
           (RichVar.convert @@ RichVar.mk_term fresh1 info.next_field.forig_name)
           SL_builtins.loc_dls
       in
+      let fields1 = [info.next_field, fresh1; info.prev_field, prev] in
+      let fields2 = [info.next_field, fresh2; info.prev_field, first] in
       []
-      |> add_atom (mk_pto_dls info first fresh1 prev)
-      |> add_atom (mk_pto_dls info fresh1 fresh2 first)
+      |> add_atom (mk_pto_partial info.compinfo first fields1)
+      |> add_atom (mk_pto_partial info.compinfo fresh1 fields2)
       |> add_atom @@ mk_dls info fresh2 last fresh1 next 1
   | NLS { first; next; top; min_len = 2; info } ->
       let fresh_ls =
@@ -161,8 +164,9 @@ let unfold_atom = function
           (RichVar.convert @@ RichVar.mk_term first info.top_field.forig_name)
           SL_builtins.loc_nls
       in
+      let fields = [info.top_field, fresh_var; info.down_field, fresh_ls] in
       []
-      |> add_atom (mk_pto_nls info first fresh_var fresh_ls)
+      |> add_atom (mk_pto_partial info.compinfo first fields)
       |> add_atom @@ mk_ls info.sll_info fresh_ls next 0
       |> add_atom @@ mk_nls info fresh_var top next 1
   | atom -> [ atom ]
@@ -359,7 +363,7 @@ let rec split f =
       List.concat_map split
         [
           Eq [ first; next ] :: f';
-          mk_pto_dls info first n prev
+          mk_pto_partial info.compinfo first [info.next_field, n; info.prev_field, prev]
           :: mk_dls info n last first next min_len
           :: f';
         ]

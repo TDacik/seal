@@ -2,7 +2,7 @@ open Astral
 include Formula
 
 (** This module contains utility function for unit tests, and also unit tests
-    themselves for the [Formula] module *)
+    themselves for the [Formula] module. *)
 
 let print_warn (msg : string) =
   prerr_string "\027[31;1m";
@@ -141,9 +141,15 @@ let[@warning "-8"] nll_info =
 let mk_ls = Formula.mk_ls sll_info
 let mk_dls = Formula.mk_dls dll_info
 let mk_nls = Formula.mk_nls nll_info
-let mk_pto_ls = Formula.mk_pto_ls sll_info
-let mk_pto_dls = Formula.mk_pto_dls dll_info
-let mk_pto_nls = Formula.mk_pto_nls nll_info
+
+let mk_pto_ls src next =
+  Formula.mk_pto ~compinfo:sll_info.compinfo src ["next", next]
+
+let mk_pto_dls src next prev =
+  Formula.mk_pto ~compinfo:dll_info.compinfo src ["next", next; "prev", prev]
+
+let mk_pto_nls src top down =
+  Formula.mk_pto ~compinfo:nll_info.compinfo src ["top", top; "down", down]
 
 (* tests for Formula cannot be in the Formula module due to circular dependency *)
 module Tests = struct

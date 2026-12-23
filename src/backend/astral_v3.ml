@@ -39,6 +39,7 @@ let generic_nls
   (fn : ?structure:MemoryModel.StructDef.t -> ?top:MemoryModel.Field.t -> ?next:MemoryModel.Field.t -> InductiveDefinition.t ->  InductiveDefinition.t) (info : AbstractionHint.nll_info) =
   let sll = info.sll_info in
   let ls = Lists.ls ~structure:(node_struct sll.compinfo) ~next:(Encoding.field sll.next_field) () in
+  ignore @@ register ls;
   let structure = node_struct info.compinfo in
   let top = Encoding.field info.top_field in
   let next = Encoding.field info.down_field in

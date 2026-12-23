@@ -21,44 +21,48 @@ let rec materialize (var : Formula.var) (f : Formula.t) : Formula.t list =
   | LS ls when ls.min_len > 0 ->
       [
         f
-        |> add_atom (mk_pto_ls ls.info var fresh_var)
+        |> add_atom (mk_pto_partial ls.info.compinfo var [ls.info.next_field, fresh_var])
         |> add_atom @@ mk_ls ls.info fresh_var ls.next (ls.min_len - 1);
       ]
   (* ls has minimum length equal to zero -> case split to 0 and 1+ *)
   | LS ls ->
       (* case where ls has length 1+ *)
       (f
-      |> add_atom (mk_pto_ls ls.info var fresh_var)
+      |> add_atom (mk_pto_partial ls.info.compinfo var [ls.info.next_field, fresh_var])
       |> add_atom @@ mk_ls ls.info fresh_var ls.next 0)
       (* cases where ls has length 0 *)
       :: (f |> add_eq ls.first ls.next |> materialize var)
   (* cases where DLS has minimum length of at least one *)
   | DLS dls when dls.min_len > 0 && SL.Variable.equal var dls.first ->
+      let fields = [dls.info.next_field, fresh_var; dls.info.prev_field, dls.prev] in
       [
         f
-        |> add_atom (mk_pto_dls dls.info var fresh_var dls.prev)
+        |> add_atom (mk_pto_partial dls.info.compinfo var fields)
         |> add_atom
            @@ mk_dls dls.info fresh_var dls.last var dls.next (dls.min_len - 1);
       ]
   | DLS dls when dls.min_len > 0 && SL.Variable.equal var dls.last ->
+      let fields = [dls.info.next_field, dls.next; dls.info.prev_field, fresh_var] in
       [
         f
-        |> add_atom (mk_pto_dls dls.info var dls.next fresh_var)
+        |> add_atom (mk_pto_partial dls.info.compinfo var fields)
         |> add_atom
            @@ mk_dls dls.info dls.first fresh_var dls.prev var (dls.min_len - 1);
       ]
   (* cases where DLS has minimum length of zero -> case split *)
   | DLS dls when SL.Variable.equal var dls.first ->
       (* length 1+ case *)
+      let fields = [dls.info.next_field, fresh_var; dls.info.prev_field, dls.prev] in
       (f
-      |> add_atom (mk_pto_dls dls.info var fresh_var dls.prev)
+      |> add_atom (mk_pto_partial dls.info.compinfo var fields)
       |> add_atom @@ mk_dls dls.info fresh_var dls.last var dls.next 0)
       (* length 0 cases *)
       :: (f |> add_eq dls.first dls.next |> add_eq dls.last dls.prev
         |> materialize var)
   | DLS dls when SL.Variable.equal var dls.last ->
+      let fields = [dls.info.next_field, dls.next; dls.info.prev_field, fresh_var] in
       (f
-      |> add_atom (mk_pto_dls dls.info var dls.next fresh_var)
+      |> add_atom (mk_pto_partial dls.info.compinfo var fields)
       |> add_atom @@ mk_dls dls.info dls.first fresh_var dls.prev var 0)
       :: (f |> add_eq dls.first dls.next |> add_eq dls.last dls.prev
         |> materialize var)
@@ -67,9 +71,10 @@ let rec materialize (var : Formula.var) (f : Formula.t) : Formula.t list =
       (* materalization of NLS produces a LS_0+ from fresh_var to `nls.next` *)
       let ls_sort = MemoryModel.Field.get_sort @@ Encoding.field nls.info.down_field in
       let fresh_ls = SL.Variable.mk_fresh "fresh" ls_sort in
+      let fields = [nls.info.top_field, fresh_var; nls.info.down_field, fresh_ls] in
       [
         f
-        |> add_atom (mk_pto_nls nls.info var fresh_var fresh_ls)
+        |> add_atom (mk_pto_partial nls.info.compinfo var fields)
         |> add_atom @@ mk_ls nls.info.sll_info fresh_ls nls.next 0
         |> add_atom
            @@ mk_nls nls.info fresh_var nls.top nls.next (nls.min_len - 1);
@@ -78,9 +83,10 @@ let rec materialize (var : Formula.var) (f : Formula.t) : Formula.t list =
   | NLS nls ->
       let ls_sort = MemoryModel.Field.get_sort @@ Encoding.field nls.info.down_field in
       let fresh_ls = SL.Variable.mk_fresh "fresh" ls_sort in
+      let fields = [nls.info.top_field, fresh_var; nls.info.down_field, fresh_ls] in
       (* length 1+ case *)
       (f
-      |> add_atom (mk_pto_nls nls.info var fresh_var fresh_ls)
+      |> add_atom (mk_pto_partial nls.info.compinfo var fields)
       |> add_atom @@ mk_ls nls.info.sll_info fresh_ls nls.next 0
       |> add_atom @@ mk_nls nls.info fresh_var nls.top nls.next 0)
       (* length 0 cases *)

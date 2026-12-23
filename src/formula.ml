@@ -91,30 +91,26 @@ let nondet = SL.Variable.mk "_nondet" int_sort
 
 (** Constructors *)
 
-let unknown_data compinfo =
-  Option.get compinfo.cfields
-  |> List.filter (fun f -> Ast_types.is_integral f.ftype)
-  |> List.map (fun f ->
-      let sort = MemoryModel.Field.get_sort @@ Encoding.field f in
-      f.fname, SL.Variable.mk_fresh f.fname sort)
-
-let mk_pto ?(on_stack=false) ?compinfo ?data source target =
-  let data = Option.value data ~default:(unknown_data @@ Option.get compinfo) in
-  PointsTo (source, Generic (target @ data), {on_stack; compinfo})
+(** Create a points-to atom. [fields] has to list all fields of the structure in
+    their order. *)
+let mk_pto ?(on_stack=false) ?compinfo source fields =
+  PointsTo (source, Generic fields, {on_stack; compinfo})
 
 let mk_pto_void source target size =
   PointsTo (source, Void (target, size), {on_stack=true; compinfo=None})
 
-let mk_pto_ls (info : sll_info) ?data source next =
-  mk_pto ~compinfo:info.compinfo ?data source [info.next_field.fname, next]
-
-let mk_pto_dls (info : dll_info) ?data source next prev =
-  mk_pto ~compinfo:info.compinfo ?data source
-    [info.next_field.fname, next; info.prev_field.fname, prev]
-
-let mk_pto_nls (info : nll_info) ?data source top next =
-  mk_pto ~compinfo:info.compinfo ?data source
-    [info.top_field.fname, top; info.down_field.fname, next]
+let mk_pto_partial compinfo source fields =
+  let cfields = Option.get compinfo.cfields in (* TODO *)
+  let target =
+    List.map (fun f ->
+      match List.find_opt (fun (f', _) -> Fieldinfo.equal f f') fields with
+      | Some (_, x) -> f.fname, x
+      | None ->
+        let sort = MemoryModel.Field.get_sort @@ Encoding.field f in
+        f.fname, SL.Variable.mk_fresh f.fname sort
+    ) cfields
+  in
+  mk_pto ~compinfo source target
 
 let mk_ls info (first : var) (next : var) (min_len : int) =
   LS { info; first; next; min_len }
