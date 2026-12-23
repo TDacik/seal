@@ -7,8 +7,15 @@ open Common
 (** Reference to a backend solver module *)
 let convertor = ref (module Astral_v3 : Astral_convertor_sig.CONVERTOR)
 
-let convert (formula : Formula.t) : Astral.SL.t =
+let drop_void (formula : Formula.t) : Formula.t =
+  List.map (function
+    | Formula.PointsTo (v, Void _, _) -> Formula.Distinct (v, SL.Variable.nil)
+    | o -> o
+  ) formula
+
+let convert ?(ignore_void=false) (formula : Formula.t) : Astral.SL.t =
   let module Convertor = (val !convertor) in
+  let formula = if ignore_void then drop_void formula else formula in
   Convertor.convert formula
 
 let convert_state (state : Formula.state) : Astral.SL.t =
@@ -40,18 +47,12 @@ let init () =
 (** Check the input formula. *)
 let check_formula (formula : Formula.t) : unit =
   let check_atom = function
-    | Formula.PointsTo (_, Void _) -> failwith "void"
+    | Formula.PointsTo (_, Void _, _) -> failwith "void"
     | _ -> ()
   in
   List.iter check_atom formula
 
 let check_state state = List.iter check_formula state
-
-let drop_void (formula : Formula.t) : Formula.t =
-  List.filter (function
-    | Formula.PointsTo (_, Void _) -> false
-    | _ -> true
-  ) formula
 
 let check_sat ?comment (formula : Formula.t) : bool =
   let formula = drop_void formula in
@@ -83,6 +84,9 @@ let check_sat ?comment (formula : Formula.t) : bool =
     Async.yield ());
 
   result
+
+let check_sat' ?comment formula =
+  Solver.check_sat (Option.get !solver) formula
 
 let check_entailment ?comment (lhs : Formula.state) (rhs : Formula.state) : bool =
   check_state lhs;
