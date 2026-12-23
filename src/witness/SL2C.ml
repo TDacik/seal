@@ -148,7 +148,7 @@ let unfold_atom = function
       in
       []
       |> add_atom (mk_pto_dls info first fresh1 prev)
-      |> add_atom (mk_pto_dls info fresh1 first fresh2)
+      |> add_atom (mk_pto_dls info fresh1 fresh2 first)
       |> add_atom @@ mk_dls info fresh2 last fresh1 next 1
   | NLS { first; next; top; min_len = 2; info } ->
       let fresh_ls =
