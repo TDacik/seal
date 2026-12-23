@@ -60,14 +60,12 @@ end)
 module Astral_mode = Self.Enum (struct
   let option_name = "-seal-astral-mode"
 
-  let help =
-    "Old == builtin predicate encoding, New == user defined predicates \
-     (default)"
+  let help = "" (* not used *)
 
-  type t = [ `Old | `New | `New2 ]
+  type t = [ `Default ]
 
-  let default = `New2
-  let values = [ (`Old, "old"); (`New, "new"); (`New2, "new2") ]
+  let default = `Default
+  let values = [ (`Default, "default")]
 end)
 
 module Astral_encoding = Self.Enum (struct

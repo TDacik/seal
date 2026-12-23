@@ -267,7 +267,7 @@ let mark_unused_params f =
   List.map
     (function
       | DLS { first; last; prev; next; info; min_len }
-        when Astral_v2.is_unconstrained last f ->
+        when Astral_v3.is_unconstrained last f ->
           Formula.mk_dls info first RichVar.remove_placeholder prev next min_len
       | other -> other)
     f

@@ -5,7 +5,7 @@ open Common
     queries, with the caching of query results *)
 
 (** Reference to a backend solver module *)
-let convertor = ref (module Astral_v1 : Astral_convertor_sig.CONVERTOR)
+let convertor = ref (module Astral_v3 : Astral_convertor_sig.CONVERTOR)
 
 let convert (formula : Formula.t) : Astral.SL.t =
   let module Convertor = (val !convertor) in
@@ -32,9 +32,7 @@ let init () =
   let () =
     convertor :=
       match Config.Astral_mode.get () with
-      | `Old -> (module Astral_v1)
-      | `New -> (module Astral_v2)
-      | `New2 -> (module Astral_v3)
+      | `Default -> (module Astral_v3)
   in
   let module C = (val !convertor) in
   Common.solver := Some (C.init ~dump_queries ~backend ~encoding ())
