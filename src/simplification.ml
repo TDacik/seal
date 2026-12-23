@@ -45,7 +45,9 @@ let remove_irrelevant_atoms (formula : Formula.t) : Formula.t =
       | Formula.Distinct (lhs, rhs) ->
           is_relevant_var 0 lhs && is_relevant_var 0 rhs
       | Formula.Freed var -> is_relevant_var 0 var
-      | Formula.IntEq (var, _) | Formula.Ref (var, _) -> is_relevant_var 1 var
+      | Formula.PureConstraint c ->
+        let vars = List.map SL.Variable.of_smt @@ SMT.get_vars c in
+        (not @@ List.is_empty vars) && List.exists (is_relevant_var 1) vars
       | _ -> true)
     formula
 
@@ -58,7 +60,7 @@ let remove_leaks (formula : Formula.t) : Formula.t =
   let junk_atoms, valid_atoms =
     List.partition
       (function
-        | Formula.PointsTo (src, _) -> is_fresh_unique src
+        | Formula.PointsTo (src, _, _) -> is_fresh_unique src
         | Formula.LS ls -> is_fresh_unique ls.first
         | Formula.DLS dls ->
             is_fresh_unique dls.first && is_fresh_unique dls.last
@@ -79,7 +81,7 @@ let remove_leaks (formula : Formula.t) : Formula.t =
 let convert_vars_to_fresh (vars : Formula.var list) (formula : Formula.t) :
     Formula.t =
   List.fold_left
-    (fun formula var -> Formula.substitute_by_fresh var formula)
+    (fun formula var -> fst @@ Formula.substitute_by_fresh var formula)
     formula vars
 
 (** Iterates through all pairs of formulas and joins formulas that differ in a
@@ -94,6 +96,8 @@ let generalize_similar_formulas (lhs : Formula.t) (rhs : Formula.t) :
   in
 
   match (first, second) with
+  (* Two pointers should never be generalized. *)
+  | [Formula.PointsTo _], [Formula.PointsTo _] -> None
   | [ first ], [ second ] ->
       let new_atom =
         match (Formula.pto_to_list first, Formula.pto_to_list second) with
