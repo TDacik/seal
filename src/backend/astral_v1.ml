@@ -9,19 +9,20 @@ let init ~backend ~encoding ~dump_queries () =
   Solver.init ~dump_queries ~backend ~encoding ~use_builtin_defs:true
     ~source:"seal" ()
 
-let convert (f : Formula.t) : SL.t =
+let convert (f : Formula.t) : SL.t = failwith "TODO"
+(*
   let v = SL.Term.of_var in
   let map_atom = function
     | Eq vars -> SL.mk_eq (List.map v vars)
     | Distinct (lhs, rhs) -> SL.mk_distinct2 (v lhs) (v rhs)
     | Freed var -> SL_builtins.mk_freed (v var)
-    | PointsTo (src, LS_t (_, next)) ->
+    | PointsTo (src, LS_t (_, next), _) ->
         SL_builtins.mk_pto_ls (v src) ~next:(v next)
-    | PointsTo (src, DLS_t (_, next, prev)) ->
+    | PointsTo (src, DLS_t (_, next, prev), _) ->
         SL_builtins.mk_pto_dls (v src) ~next:(v next) ~prev:(v prev)
-    | PointsTo (src, NLS_t (_, top, next)) ->
+    | PointsTo (src, NLS_t (_, top, next), _) ->
         SL_builtins.mk_pto_nls (v src) ~top:(v top) ~next:(v next)
-    | PointsTo (src, Generic vars) ->
+    | PointsTo (src, Generic vars, _) ->
         let vars = vars |> List.map snd |> List.map v in
         let struct_def = Types.get_struct_def @@ SL.Variable.get_sort src in
         SL.mk_pto_struct (v src) struct_def vars
@@ -83,11 +84,9 @@ let convert (f : Formula.t) : SL.t =
                       SL_builtins.mk_pto_nls first ~top ~next:first_next;
                       SL_builtins.mk_ls first_next ~sink:next;
                     ]))
+    | Interval (x, interval) -> SL.mk_pure @@ Interval.to_smt x interval
     | PureConstraint c -> SL.mk_pure c
-    (* TODO: encode as pointsto or exclude altogether? *)
-    | Ref (src, target) ->
-        let struct_def = Types.get_struct_def @@ SL.Variable.get_sort src in
-        SL.mk_pto_struct (v src) struct_def [ v target ]
-    | PointsTo (_, Void _) -> assert false
+    | PointsTo (_, Void _, _) -> assert false
   in
   SL.mk_star (List.map map_atom f)
+*)

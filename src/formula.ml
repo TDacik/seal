@@ -2,6 +2,9 @@ open Astral
 open Config
 open Common
 
+open Cil_types
+open Cil_datatype
+
 (** This module defines the types representing SL formulas in the analyzer, and
     a set of functions for their manipulation *)
 
@@ -38,23 +41,26 @@ type nls = {
 
 type pto_target =
   | Void of SL.Variable.t * Z.t
-  | LS_t of sll_info * SL.Variable.t
-  | DLS_t of dll_info * SL.Variable.t * SL.Variable.t
-  | NLS_t of nll_info * SL.Variable.t * SL.Variable.t
   | Generic of (String.t * SL.Variable.t) List.t
 [@@deriving compare, equal]
+
+type pto_info = {
+  on_stack : Bool.t;
+  compinfo : Compinfo.t Option.t;
+} [@@deriving compare, equal]
 
 type atom =
   | Eq of SL.Variable.t List.t
   | Distinct of SL.Variable.t * SL.Variable.t
   | Freed of SL.Variable.t
-  | PointsTo of SL.Variable.t * pto_target
+  | PointsTo of SL.Variable.t * pto_target * pto_info
   | LS of ls
   | DLS of dls
   | NLS of nls
   | Predicate of String.t * SL.Variable.t List.t
+  (* Data constraints *)
+  | Interval of SL.Variable.t * Interval.t
   | PureConstraint of SMT.t
-  | Ref of SL.Variable.t * SL.Variable.t
 [@@deriving compare, equal]
 
 type t = atom List.t [@@deriving compare, equal]
@@ -85,12 +91,30 @@ let nondet = SL.Variable.mk "_nondet" int_sort
 
 (** Constructors *)
 
-let mk_pto_ls info source next = PointsTo (source, LS_t (info, next))
+let unknown_data compinfo =
+  Option.get compinfo.cfields
+  |> List.filter (fun f -> Ast_types.is_integral f.ftype)
+  |> List.map (fun f ->
+      let sort = MemoryModel.Field.get_sort @@ Encoding.field f in
+      f.fname, SL.Variable.mk_fresh f.fname sort)
 
-let mk_pto_dls info source next prev =
-  PointsTo (source, DLS_t (info, next, prev))
+let mk_pto ?(on_stack=false) ?compinfo ?data source target =
+  let data = Option.value data ~default:(unknown_data @@ Option.get compinfo) in
+  PointsTo (source, Generic (target @ data), {on_stack; compinfo})
 
-let mk_pto_nls info source top next = PointsTo (source, NLS_t (info, top, next))
+let mk_pto_void source target size =
+  PointsTo (source, Void (target, size), {on_stack=true; compinfo=None})
+
+let mk_pto_ls (info : sll_info) ?data source next =
+  mk_pto ~compinfo:info.compinfo ?data source [info.next_field.fname, next]
+
+let mk_pto_dls (info : dll_info) ?data source next prev =
+  mk_pto ~compinfo:info.compinfo ?data source
+    [info.next_field.fname, next; info.prev_field.fname, prev]
+
+let mk_pto_nls (info : nll_info) ?data source top next =
+  mk_pto ~compinfo:info.compinfo ?data source
+    [info.top_field.fname, top; info.down_field.fname, next]
 
 let mk_ls info (first : var) (next : var) (min_len : int) =
   LS { info; first; next; min_len }
@@ -116,15 +140,9 @@ let atom_to_string : atom -> 'a =
       vars |> List.map v |> String.concat " = " |> Format.sprintf "(%s)"
   | Distinct (lhs, rhs) -> Format.sprintf "(%s != %s)" (v lhs) (v rhs)
   | Freed var -> "freed(" ^ v var ^ ")"
-  | PointsTo (src, Void (var, size)) ->
+  | PointsTo (src, Void (var, size), _) ->
       Format.sprintf "(%s -> void[%s, %s])" (v src) (v var) (Z.to_string size)
-  | PointsTo (src, LS_t (_, next)) ->
-      Format.sprintf "(%s -> %s)" (v src) (v next)
-  | PointsTo (src, DLS_t (_, next, prev)) ->
-      Format.sprintf "(%s -> n:%s,p:%s)" (v src) (v next) (v prev)
-  | PointsTo (src, NLS_t (_, top, next)) ->
-      Format.sprintf "(%s -> t:%s,n:%s)" (v src) (v top) (v next)
-  | PointsTo (src, Generic target) ->
+  | PointsTo (src, Generic target, _) ->
       Format.sprintf "(%s -> {%s})" (v src)
         (target
         |> List.map (fun (field, var) -> Format.sprintf "%s:%s" field (v var))
@@ -138,18 +156,13 @@ let atom_to_string : atom -> 'a =
         (v nls.next)
   | Predicate (name, params) ->
       Format.sprintf "%s(%s)" name (String.concat "," @@ List.map v params)
+  | Interval (x, interval) -> Format.sprintf "%s ∈ %s" (v x) (Interval.show interval)
   | PureConstraint c -> Format.sprintf "%s" (SMT.show c)
-  | Ref (src, target) -> Format.sprintf "ref(%s,%s)" (v src) (v target)
 
 let pp_pto_target fmt target =
   let pp_var = SL.Variable.pp in
   match target with
   | Void (var, size) -> Format.fprintf fmt "void[%a, %s]" pp_var var (Z.to_string size)
-  | LS_t (_, next) -> Format.fprintf fmt "LS(next: %a)" pp_var next
-  | DLS_t (_, next, prev) ->
-      Format.fprintf fmt "DLS(next: %a, prev: %a)" pp_var next pp_var prev
-  | NLS_t (_, top, next) ->
-      Format.fprintf fmt "NLS(top: %a, next: %a)" pp_var top pp_var next
   | Generic xs ->
       List.map (fun (field, x) -> Format.asprintf "%s: %a" field pp_var x) xs
       |> String.concat ", "
@@ -197,17 +210,14 @@ let get_vars (f : t) : var list =
       | Eq vars -> vars
       | Distinct (lhs, rhs) -> [ lhs; rhs ]
       | Freed var -> [ var ]
-      | PointsTo (src, Void _) -> [ src ]
-      | PointsTo (src, LS_t (_, next)) -> [ src; next ]
-      | PointsTo (src, DLS_t (_, next, prev)) -> [ src; next; prev ]
-      | PointsTo (src, NLS_t (_, top, next)) -> [ src; next; top ]
-      | PointsTo (src, Generic target) -> src :: List.map snd target
+      | PointsTo (src, Void _, _) -> [ src ]
+      | PointsTo (src, Generic target, _) -> src :: List.map snd target
       | LS ls -> [ ls.first; ls.next ]
       | DLS dls -> [ dls.first; dls.last; dls.prev; dls.next ]
       | NLS nls -> [ nls.first; nls.top; nls.next ]
       | Predicate (_, params) -> params
-      | PureConstraint c -> List.map SL.Variable.of_smt @@ SMT.get_vars c
-      | Ref (src, target) -> [ src; target ])
+      | Interval (x, _) -> [x]
+      | PureConstraint c -> List.map SL.Variable.of_smt @@ SMT.get_vars c)
     f
 
 let get_fresh_vars (f : t) : var list =
@@ -220,15 +230,10 @@ let subsitute_in_atom (old_var : var) (new_var : var) : atom -> atom =
   | Eq vars -> Eq (List.map v vars)
   | Distinct (lhs, rhs) -> Distinct (v lhs, v rhs)
   | Freed var -> Freed (v var)
-  | PointsTo (src, Void (var, size)) -> PointsTo (v src, Void (v var, size))
-  | PointsTo (src, LS_t (info, next)) -> PointsTo (v src, LS_t (info, v next))
-  | PointsTo (src, DLS_t (info, next, prev)) ->
-      PointsTo (v src, DLS_t (info, v next, v prev))
-  | PointsTo (src, NLS_t (info, top, next)) ->
-      PointsTo (v src, NLS_t (info, v top, v next))
-  | PointsTo (src, Generic target) ->
+  | PointsTo (src, Void (var, size), pinfo) -> PointsTo (v src, Void (v var, size), pinfo)
+  | PointsTo (src, Generic target, pinfo) ->
       PointsTo
-        (v src, Generic (target |> List.map (fun (name, var) -> (name, v var))))
+        (v src, Generic (target |> List.map (fun (name, var) -> (name, v var))), pinfo)
   | LS ls -> LS { ls with first = v ls.first; next = v ls.next }
   | DLS dls ->
       DLS
@@ -245,17 +250,18 @@ let subsitute_in_atom (old_var : var) (new_var : var) : atom -> atom =
   | PureConstraint c when SL.Variable.is_pure old_var ->
     PureConstraint (
       SMT.substitute c
-        ~var:(SL.Variable.to_smt old_var)
-        ~by:(SMT.of_var @@ SL.Variable.to_smt new_var)
+        ~var:(SL.Variable.to_smt_var old_var)
+        ~by:(SL.Variable.to_smt new_var)
       )
+  | Interval (x, interval) -> Interval (v x, interval)
   | PureConstraint c -> PureConstraint c
-  | Ref (src, target) -> Ref (v src, v target)
 
 let substitute (f : t) ~(var : var) ~(by : var) : t =
   List.map (subsitute_in_atom var by) f
 
-let substitute_by_fresh (var : var) : t -> t =
-  substitute ~var ~by:(mk_fresh_var_from var)
+let substitute_by_fresh (var : var) (f : t) : (t * var) =
+  let by = mk_fresh_var_from var in
+  substitute ~var ~by f, by
 
 let swap_vars (var1 : var) (var2 : var) (f : t) =
   let tmp_name = SL.Variable.mk "__tmp_var" SL.Sort.loc_nil in
@@ -317,7 +323,7 @@ let is_spatial_atom : atom -> bool = function
 let get_spatial_atoms : t -> t = List.filter is_spatial_atom
 
 let is_spatial_source (src : var) : atom -> bool = function
-  | PointsTo (var, _) -> SL.Variable.equal src var
+  | PointsTo (var, _, _) -> SL.Variable.equal src var
   | LS ls -> SL.Variable.equal ls.first src
   | DLS dls -> SL.Variable.equal dls.first src || SL.Variable.equal dls.last src
   | NLS nls -> SL.Variable.equal nls.first src
@@ -326,7 +332,7 @@ let is_spatial_source (src : var) : atom -> bool = function
   | _ -> false
 
 let is_spatial_source_first (src : var) : atom -> bool = function
-  | PointsTo (var, _) -> SL.Variable.equal src  var
+  | PointsTo (var, _, _) -> SL.Variable.equal src  var
   | LS ls -> SL.Variable.equal ls.first src
   | DLS dls -> SL.Variable.equal dls.first src
   | NLS nls -> SL.Variable.equal nls.first src
@@ -345,7 +351,8 @@ let make_var_explicit_src (var : var) (f : t) : t =
       match current_src with
       | Some current_src ->
           let spatial_atoms, rest = List.partition is_spatial_atom f in
-          (* swap vars only in spatial atoms to not break Ref atoms *)
+          (* TODO: is this relevant after removing Ref?
+             swap vars only in spatial atoms to not break Ref atoms *)
           swap_vars current_src var spatial_atoms @ rest
       | None -> f)
   | None -> f
@@ -366,26 +373,14 @@ let get_spatial_atom_from (src : var) (f : t) : atom =
   | Some atom -> atom
   | None -> report_bug @@ Invalid_deref (src, f)
 
-let get_target_of_atom (field : Types.field_type) (atom : atom) : var =
-  match (atom, field) with
-  | PointsTo (_, LS_t (_, next)), Next -> next
-  | PointsTo (_, DLS_t (_, next, _)), Next -> next
-  | PointsTo (_, DLS_t (_, _, prev)), Prev -> prev
-  | PointsTo (_, NLS_t (_, top, _)), Top -> top
-  | PointsTo (_, NLS_t (_, _, next)), Next -> next
-  | PointsTo (_, Generic target), Other field -> List.assoc field target
-  | LS ls, Next -> ls.next
-  | DLS dls, Next -> dls.next
-  | DLS dls, Prev -> dls.prev
-  | NLS nls, Top -> nls.top
-  | NLS nls, Next -> nls.next
-  | _ -> assert false
+let get_target_of_atom (field : Fieldinfo.t) (atom : atom) : var =
+  match atom with
+  | PointsTo (_, Generic fields, _) when List.mem_assoc field.fname fields ->
+    List.assoc field.fname fields
+  | _ -> Common.fail "Access to field %s of %a" field.fname pp_atom atom
 
 let get_targets_of_atom : atom -> var list = function
-  | PointsTo (_, LS_t (_, next)) -> [ next ]
-  | PointsTo (_, DLS_t (_, next, prev)) -> [ next; prev ]
-  | PointsTo (_, NLS_t (_, top, next)) -> [ top; next ]
-  | PointsTo (_, Generic vars) -> List.map snd vars
+  | PointsTo (_, Generic vars, _) -> List.map snd vars
   | LS ls -> [ ls.next ]
   | DLS dls -> [ dls.prev; dls.next ]
   | NLS nls -> [ nls.top; nls.next ]
@@ -397,14 +392,15 @@ let is_spatial_target (target : var) (f : t) : bool =
   |> List.exists (fun atom ->
       get_targets_of_atom atom |> List.exists (fun var -> is_eq target var f))
 
-let get_spatial_target (src : var) (field : Types.field_type) (f : t) : var =
-  get_spatial_atom_from_opt src f |> function
-  | Some var -> get_target_of_atom field var
-  | None -> report_bug @@ Invalid_deref (src, f)
+let is_explicit formula var =
+  match get_spatial_atom_from_opt var formula with
+  | Some (PointsTo _) -> true
+  | _ -> false
 
-let get_spatial_target_opt (src : var) (field : Types.field_type) (f : t) :
-    var option =
-  get_spatial_atom_from_opt src f |> Option.map (get_target_of_atom field)
+let get_spatial_target (src : var) (field : Fieldinfo.t) (f : t) : var =
+  get_spatial_atom_from_opt src f |> function
+  | Some atom -> get_target_of_atom field atom
+  | None -> report_bug @@ Invalid_deref (src, f)
 
 let remove_spatial_from (src : var) (f : t) : t =
   let f = make_var_explicit_src src f in
@@ -412,27 +408,22 @@ let remove_spatial_from (src : var) (f : t) : t =
   | Some original_atom -> remove_atom original_atom f
   | None -> f
 
-let change_pto_target (src : var) (field : Types.field_type) (new_target : var)
+let change_pto_target (src : var) (field : Fieldinfo.t) (new_target : var)
     (f : t) : t =
   let f = make_var_explicit_src src f in
-  let old_struct =
+  let old_struct, pto_info =
     match get_spatial_atom_from src f with
-    | PointsTo (_, old_struct) -> old_struct
+    | PointsTo (_, old_struct, pto_info) -> old_struct, pto_info
     | _ -> assert false
   in
   let new_struct =
-    match (field, old_struct) with
-    | Next, LS_t (info, _) -> LS_t (info, new_target)
-    | Next, DLS_t (info, _, prev) -> DLS_t (info, new_target, prev)
-    | Next, NLS_t (info, top, _) -> NLS_t (info, top, new_target)
-    | Prev, DLS_t (info, next, _) -> DLS_t (info, next, new_target)
-    | Top, NLS_t (info, _, next) -> NLS_t (info, new_target, next)
-    | Other field, Generic vars ->
+    match old_struct with
+    | Generic vars ->
         let matches = ref 0 in
         let values =
           (List.map
              (fun ((field', _) as old) ->
-               if String.equal field field' then
+               if String.equal field.fname field' then
                  let _ = incr matches in
                  (field', new_target)
                else old)
@@ -441,15 +432,15 @@ let change_pto_target (src : var) (field : Types.field_type) (new_target : var)
         (match !matches with
         | 1 -> Generic values
         | 0 -> Common.fail "Cannot find field %s among %s"
-                 field (String.concat ", " @@ List.map fst vars)
+                 field.fname (String.concat ", " @@ List.map fst vars)
         | _ -> Common.fail "Multiple matches of field %s among %s"
-                 field (String.concat ", " @@ List.map fst vars)
+                 field.fname (String.concat ", " @@ List.map fst vars)
         )
-    | field, old_struct ->
-        Self.abort "Field %a is not compatible with struct %a"
-          Types.pp_field_type field pp_pto_target old_struct
+    | old_struct ->
+        Self.fatal "Field %s is not compatible with struct %a"
+          field.fname pp_pto_target old_struct
   in
-  f |> remove_spatial_from src |> add_atom (PointsTo (src, new_struct))
+  f |> remove_spatial_from src |> add_atom (PointsTo (src, new_struct, pto_info))
 
 let get_spatial_atom_min_length : atom -> int = function
   | LS ls -> ls.min_len
@@ -461,12 +452,22 @@ let get_spatial_atom_min_length : atom -> int = function
 let assert_allocated (var : var) (f : t) : unit =
   ignore @@ get_spatial_atom_from var f
 
+(** Return a points-to atom as a list of length one if it is classified
+    as a list node. *)
 let pto_to_list : atom -> atom = function
-  | PointsTo (first, LS_t (info, next)) -> LS { info; first; next; min_len = 1 }
-  | PointsTo (src, DLS_t (info, next, prev)) ->
-      DLS { info; first = src; last = src; next; prev; min_len = 1 }
-  | PointsTo (first, NLS_t (info, top, next)) ->
-      NLS { info; first; top; next; min_len = 1 }
+  | PointsTo (first, Generic fields, {compinfo = Some c; _}) as pto -> (
+    let target field = List.assoc field.fname fields in
+    match Types.get_struct_type c with
+    | Sll info -> LS {info; first; next = target info.next_field; min_len = 1}
+    | Dll info ->
+      let next = target info.next_field in
+      let prev = target info.prev_field in
+      DLS {info; first; last = first; next; prev; min_len = 1}
+    | Nl info ->
+      let top = target info.top_field in
+      let next = target info.down_field in
+      NLS {info; first; top; next; min_len = 1}
+    | _ -> pto)
   | other -> other
 
 let drop_freed f =
@@ -537,45 +538,17 @@ let add_distinct (lhs : var) (rhs : var) (f : t) : t =
 let add_pure_constraint formula pure =
   (PureConstraint pure) :: formula
 
-(** Stack pointers *)
-
-let get_ref_opt (var : var) (f : t) : var option =
-  let eq_class = Option.value ~default:[ var ] @@ find_equiv_class var f in
-  List.find_map
-    (function
-      | Ref (src, target) when SL.Variable.MonoList.mem src eq_class ->
-          Some target
-      | _ -> None)
-    f
-
-let get_ref (src : var) (f : t) : var =
-  get_ref_opt src f |> function
-  | Some target -> target
-  | None -> report_bug @@ Invalid_deref (src, f)
-
-let update_ref (var : var) (target : var) (f : t) : t =
-  if get_ref_opt var f |> Option.is_some then
-    List.map
-      (function
-        | Ref (src, _) when SL.Variable.equal src var -> Ref (src, target)
-        | a -> a)
-      f
-  else add_atom (Ref (var, target)) f
-
 (** Reachability *)
 
 let rec split_by_reachability_from ((spatial, rest) : t * t) (src : var) : t * t
     =
   let rest = make_var_explicit_src src rest in
-  (get_spatial_atom_from_opt src rest, get_ref_opt src rest) |> function
-  | Some atom, _ ->
+  (get_spatial_atom_from_opt src rest) |> function
+  | Some atom ->
       let targets = get_targets_of_atom atom in
       List.fold_left split_by_reachability_from
         (atom :: spatial, remove_atom atom rest)
         targets
-  | _, Some target ->
-      let atom = Ref (src, target) in
-      split_by_reachability_from (atom :: spatial, remove_atom atom rest) target
   | _ -> (spatial, rest)
 
 (** Splits a formula into a reachable and an unreachable subformula by the
@@ -602,7 +575,7 @@ let split_by_reachability (vars : var list) (f : t) : t * t =
         | Distinct (lhs, rhs) ->
             SL.Variable.MonoList.mem lhs reachable_vars
             && SL.Variable.MonoList.mem rhs reachable_vars
-        | Freed var | Ref (var, _) ->
+        | Freed var ->
             SL.Variable.MonoList.mem var reachable_vars
         | PureConstraint c ->
             let vars = List.map SL.Variable.of_smt @@ SMT.get_vars c in

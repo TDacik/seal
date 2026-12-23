@@ -112,11 +112,6 @@ end
 
 let target_to_fields = function
   | Void _ -> []
-  | LS_t (info, x) -> [ (info.next_field.forig_name, x) ]
-  | DLS_t (info, x, y) ->
-      [ (info.next_field.forig_name, x); (info.prev_field.forig_name, y) ]
-  | NLS_t (info, t, n) ->
-      [ (info.top_field.forig_name, t); (info.down_field.forig_name, n) ]
   | Generic xs -> xs
 
 open Formula
@@ -129,7 +124,7 @@ let unfold_atom = function
           Sort.loc_ls
       in
       []
-      |> add_atom (PointsTo (first, LS_t (info, fresh_var)))
+      |> add_atom (mk_pto_ls info first fresh_var)
       |> add_atom @@ mk_ls info fresh_var next 1
   | DLS { first; next; last; prev; min_len = 2; info } ->
       let fresh_next =
@@ -138,7 +133,7 @@ let unfold_atom = function
           SL_builtins.loc_dls
       in
       []
-      |> add_atom (PointsTo (first, DLS_t (info, fresh_next, prev)))
+      |> add_atom (mk_pto_dls info first fresh_next prev)
       |> add_atom @@ mk_dls info fresh_next last first next 1
   | DLS { first; next; last; prev; min_len = 3; info } ->
       let fresh1 =
@@ -152,8 +147,8 @@ let unfold_atom = function
           SL_builtins.loc_dls
       in
       []
-      |> add_atom (PointsTo (first, DLS_t (info, fresh1, prev)))
-      |> add_atom (PointsTo (fresh1, DLS_t (info, first, fresh2)))
+      |> add_atom (mk_pto_dls info first fresh1 prev)
+      |> add_atom (mk_pto_dls info fresh1 first fresh2)
       |> add_atom @@ mk_dls info fresh2 last fresh1 next 1
   | NLS { first; next; top; min_len = 2; info } ->
       let fresh_ls =
@@ -167,10 +162,12 @@ let unfold_atom = function
           SL_builtins.loc_nls
       in
       []
-      |> add_atom (PointsTo (first, NLS_t (info, fresh_var, fresh_ls)))
+      |> add_atom (mk_pto_nls info first fresh_var fresh_ls)
       |> add_atom @@ mk_ls info.sll_info fresh_ls next 0
       |> add_atom @@ mk_nls info fresh_var top next 1
   | atom -> [ atom ]
+
+let pure_constraint _ = failwith "TODO: SL2C: pure constraint"
 
 (** For an atom, return its string representation as c expression and set of
     permissions needed to evaluate it. *)
@@ -186,7 +183,8 @@ let rec pure_atom = function
            (Option.get @@ pure_atom (Eq (y :: xs)))
   | Distinct (x, y) ->
       Option.some @@ F.sprintf "%s != %s" (RichVar.output x) (RichVar.output y)
-  | PointsTo (x, cons) ->
+  | PointsTo (x, cons, _) ->
+      (* TODO: pointers on stack *)
       target_to_fields cons
       |> List.filter_map (fun (field, y) ->
           if Common.is_fresh_var y then None
@@ -202,7 +200,7 @@ let rec pure_atom = function
                  (RichVar.output y)))
       |> String.concat " && "
       |> fun x -> if String.equal x "" then None else Some x
-  | IntEq (var, c) -> Option.some @@ F.sprintf "%s==%d" (RichVar.output var) c
+  | PureConstraint c -> pure_constraint c
   | LS { min_len = 0; _ } -> None
   | LS { first; next; min_len = 1; _ } ->
       Some (F.sprintf "%s != %s" (RichVar.output first) (RichVar.output next))
@@ -216,11 +214,6 @@ let rec pure_atom = function
   | NLS { first; next; min_len = 1; _ } ->
       Some (F.sprintf "%s != %s" (RichVar.output first) (RichVar.output next))
   | NLS { min_len = 2; _ } -> assert false
-  | Ref (source, target) ->
-      let source' = "*" ^ RichVar.output source in
-      let target' = RichVar.output target in
-      if String.equal source' target' then None
-      else Some (F.sprintf "%s == %s" source' target')
   | Freed _ -> None
   | _ -> assert false
 
@@ -252,10 +245,8 @@ let spatial_atom = function
   | _ -> None
 
 let perms_atom = function
-  | PointsTo (x, _) ->
+  | PointsTo (x, _, _) ->
       Option.some @@ F.sprintf "\\canAccess(%s, 1)" (RichVar.output x)
-  | Ref (source, target) ->
-      Option.some @@ F.sprintf "\\canAccess(%s, 1)" (RichVar.output source)
   | _ -> None
 
 let preprocess =
@@ -267,22 +258,6 @@ let preprocess =
     | atom -> Some atom)
 
 let compute_substitutions_cons = function
-  | LS_t (info, next) when Common.is_fresh_var next ->
-      [ (next, info.next_field.forig_name) ]
-  | DLS_t (info, next, prev)
-    when Common.is_fresh_var next && Common.is_fresh_var prev ->
-      [ (next, info.next_field.forig_name); (prev, info.prev_field.forig_name) ]
-  | DLS_t (info, next, _) when Common.is_fresh_var next ->
-      [ (next, info.next_field.forig_name) ]
-  | DLS_t (info, _, prev) when Common.is_fresh_var prev ->
-      [ (prev, info.prev_field.forig_name) ]
-  | NLS_t (info, top, next)
-    when Common.is_fresh_var top && Common.is_fresh_var next ->
-      [ (next, info.sll_info.next_field.forig_name); (top, info.top_field.forig_name) ]
-  | NLS_t (info, top, _) when Common.is_fresh_var top ->
-      [ (top, info.top_field.forig_name) ]
-  | NLS_t (info, _, next) when Common.is_fresh_var next ->
-      [ (next, info.down_field.forig_name) ]
   | Generic vals ->
       List.filter (fun (_, v) -> Common.is_fresh_var v) vals
       |> List.map (fun (x, y) -> (y, x))
@@ -301,12 +276,10 @@ let compute_substitutions f =
   let open Cil_types in
   List.concat_map
     (function
-      | PointsTo (x, cons) ->
+      | PointsTo (x, cons,_) ->
           compute_substitutions_cons cons
           |> List.map (fun (var, f) ->
               (var, RichVar.convert @@ RichVar.mk_term x f))
-      | Ref (source, target) when Common.is_fresh_var target ->
-          [ (target, RichVar.convert @@ RichVar.mk_ref source) ]
       | _ -> [])
     f
 
@@ -327,7 +300,6 @@ let remove_irrelevant_atoms (formula : Formula.t) : Formula.t =
       | Formula.Distinct (lhs, rhs) ->
           is_relevant_var 0 lhs && is_relevant_var 0 rhs
       | Formula.Freed var -> is_relevant_var 0 var
-      | Formula.IntEq (var, _) | Formula.Ref (var, _) -> is_relevant_var 1 var
       | _ -> true)
     formula
 
@@ -387,7 +359,7 @@ let rec split f =
       List.concat_map split
         [
           Eq [ first; next ] :: f';
-          PointsTo (first, DLS_t (info, n, prev))
+          mk_pto_dls info first n prev
           :: mk_dls info n last first next min_len
           :: f';
         ]

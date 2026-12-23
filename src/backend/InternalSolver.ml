@@ -3,7 +3,7 @@
 open Formula
 
 let is_pointer_atom = function
-  | PointsTo _ | Ref _ -> true
+  | PointsTo _ -> true
   | _ -> false
 
 let is_predicate_atom = function

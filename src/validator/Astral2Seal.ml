@@ -38,7 +38,7 @@ let convert_target c ys =
   let f i y =
     (Field.show @@ List.nth (StructDef.get_fields c) i, convert_term y)
   in
-  Formula.Generic (List.mapi f ys)
+  List.mapi f ys
 
 let convert_atom phi =
   match SL.view phi with
@@ -46,8 +46,10 @@ let convert_atom phi =
   | Eq xs -> Formula.Eq (List.map convert_term xs)
   | Distinct [ x1; x2 ] -> Formula.Distinct (convert_term x1, convert_term x2)
   | PointsTo (x, c, [ y ]) when StructDef.is_lifted c ->
-      Formula.Ref (convert_term x, convert_term y)
-  | PointsTo (x, c, ys) -> Formula.PointsTo (convert_term x, convert_target c ys)
+      Common.fail "Not implemented: stack pointers?"
+  | PointsTo (x, c, ys) ->
+      (* TODO: handle pointers on stack *)
+      Formula.mk_pto (convert_term x) (convert_target c ys)
   | Predicate (name, ys, 0, _) ->
       Formula.Predicate (name, List.map convert_term ys)
   | Pure c -> PureConstraint c

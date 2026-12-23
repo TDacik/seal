@@ -73,68 +73,41 @@ let unknown_condition_reached = ref false
 (* Filter the formulas of [state] for each branch to only those,
    which are satisfiable in each of the branches *)
 let doGuard stmt (condition : exp) (state : t) : t guardaction * t guardaction =
+  let open Astral in
   Async.yield ();
 
-  let formulas =
-    List.concat_map (fun formula -> Interpretation.eval formula condition) state
+  let add_guard_atom f = function
+    | Formula.Distinct (x, y) -> Formula.add_distinct x y f
+    | Formula.Eq xs -> Formula.add_equiv_class xs f
+    | atom -> Formula.add_atom atom f
   in
-
-  let false_f = [] |> Formula.add_distinct Formula.nil Formula.nil in
-
-  let rel exp = Cil.typeOf exp |> Types.is_relevant_type in
-  let th, el =
-    List.concat_map
-      (fun (formula, var) ->
-        match condition.enode with
-        (* nondeterministic conditions *)
-        | _ when Formula.is_eq var Formula.nondet formula ->
-            [ (formula, formula) ]
-        (* pointer variable conditions *)
-        | _ when rel condition ->
-            [
-              ( Formula.add_distinct var Formula.nil formula,
-                Formula.add_eq var Formula.nil formula );
-            ]
-        (* integer conditions *)
-        | _ when Formula.get_int_val_opt var formula |> Option.is_some ->
-            if Formula.get_int_val var formula = 0 then [ (false_f, formula) ]
-            else [ (formula, false_f) ] (* unknown conditions *)
-        (* pointer comparison conditions *)
-        | BinOp (((Eq | Ne) as op), lhs, rhs, _) when rel lhs && rel rhs ->
-            List.concat_map
-              (fun (formula, lhs) ->
-                List.map
-                  (fun (formula, rhs) ->
-                    let eq = Formula.add_eq lhs rhs formula in
-                    let ne = Formula.add_distinct lhs rhs formula in
-                    if op = Eq then (eq, ne) else (ne, eq))
-                  (Interpretation.eval formula rhs))
-              (Interpretation.eval formula lhs)
-        | _ ->
-            Common.warning "unknown condition reached: %a" Printer.pp_exp
-              condition;
-            unknown_condition_reached := true;
-            [ (formula, formula) ])
-      formulas
-    |> List.split
+  let state = List.concat_map (Materialization.materialize_dependencies condition) state in
+  let then_branch, else_branch =
+    List.fold_left (fun (then_state, else_state) f ->
+      let c = Option.get @@ AbstractEvaluation.convert_boolean f condition in
+      let then_guard = SL.mk_star [Astral_query.convert ~ignore_void:true f; c] in
+      let else_guard = SL.mk_star [Astral_query.convert ~ignore_void:true f; SL.negate_pure c] in
+      let comment = Format.asprintf "Then branch at line %d" (Common.stmt_line stmt) in
+      let then_res = Astral_query.check_sat' ~comment then_guard in
+      let comment = Format.asprintf "Else branch at line %d" (Common.stmt_line stmt) in
+      let else_res = Astral_query.check_sat' ~comment else_guard in
+      match then_res, else_res with
+        | false, false -> Common.fail "Both branches are dead at line %d" (Common.stmt_line stmt)
+        | true, false -> (f :: then_state, else_state)
+        | false, true -> (then_state, f :: else_state)
+        | true, true ->
+          (* Hotfix: *)
+          let add c = List.fold_left add_guard_atom f (Astral2Seal.convert_sh c) in
+          (add c :: then_state, add (SL.negate_pure c) :: else_state)
+    ) ([], []) state
   in
-
-  let comment = Format.asprintf "Then branch at line %d" (Common.stmt_line stmt) in
-  let th = List.filter (Astral_query.check_sat ~comment) th in
-
-  let comment = Format.asprintf "Else branch at line %d" (Common.stmt_line stmt) in
-  let el = List.filter (Astral_query.check_sat ~comment) el in
-
-  if List.is_empty th && List.is_empty el then failwith "Both branches dead"
-  else ();
 
   Self.debug ~current:true ~dkey:Printing.do_guard
     "state:\n%athen branch:\n%aelse branch:\n%a" Formula.pp_state state
-    Formula.pp_state th Formula.pp_state el;
+    Formula.pp_state then_branch Formula.pp_state else_branch;
 
-  let th = if List.is_empty th then GUnreachable else GUse th in
-  let el = if List.is_empty el then GUnreachable else GUse el in
-  (th, el)
+  let continue state = if List.is_empty state then GUnreachable else GUse state in
+  (continue then_branch, continue else_branch)
 
 let get_inner_loops (block : block) =
   let loops = ref [] in

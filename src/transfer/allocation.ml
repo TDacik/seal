@@ -14,8 +14,8 @@ let fresh_var ?(sort=Sort.loc_nil) name =
 let eval_size formula size = match size.enode with
   | Lval (Var v, NoOffset) -> (
     let v = GlobalInfo.varinfo_to_var v in
-    match Formula.get_int_val_opt v formula with
-    | Some i -> Z.of_int i
+    match AbstractEvaluation.eval_int_const formula v with
+    | Some i -> i
     | None -> Config.Self.fatal "Cannot evaluate allocation size")
   | _ ->
     match Cil.constFoldToInt ~machdep:true size with
@@ -23,17 +23,37 @@ let eval_size formula size = match size.enode with
     | None ->
       Common.unsupported "Symbolic-size allocation: %a" Exp.pretty size
 
-let malloc formula size lhs_ctype =
-  let size = eval_size formula size in
-  if Option.is_none lhs_ctype || Option.exists Ast_types.is_void_ptr lhs_ctype then
-    let lhs = fresh_var "malloc" in
-    let target = fresh_var "malloc" in
-    let atom : Formula.atom = Formula.PointsTo (lhs, Void (target, size)) in
-    [(atom :: formula)], [lhs]
-  else
-    let lhs_ctype = Option.get lhs_ctype in
-    let lhs = fresh_var "malloc" ~sort:(Types.sort_of_type lhs_ctype) in
-    let target = fresh_var "malloc" in
-    let rhs = Void_cast.fresh_value target lhs_ctype in
-    let atom : Formula.atom = Formula.PointsTo (lhs, rhs) in
-    [(atom :: formula)], [lhs]
+(** Transfer function for malloc.
+
+    The function assumes that [formula] is materialized so that lhs
+    can be evaluated into a variable. *)
+let malloc formula (size : Cil_types.exp) (lhs : Cil_types.lval option) =
+  match lhs with
+  | None ->
+    (* TODO: If no lhs is present, this must be a memory leak. *)
+    failwith "raise @@ Formula.InvalidMemtrack (None,  "
+  | Some lval ->
+    let size = AbstractEvaluation.eval_int formula size in
+    let lhs_ctype = Cil.typeOfLval lval in
+    let target = fresh_var "uninit" in
+    if Ast_types.is_void_ptr lhs_ctype then
+      let addr = fresh_var "malloc" in
+      let atom = Formula.mk_pto_void addr target size in
+      (atom :: formula, AbstractEvaluation.SymbolicLocation addr)
+    else
+      let addr = fresh_var "malloc" ~sort:(Types.sort_of_type lhs_ctype) in
+      let atom = Void_cast.fresh_pto addr target lhs_ctype in
+      (atom :: formula, AbstractEvaluation.SymbolicLocation addr)
+
+let free (ptr : Formula.var) f =
+  let open Formula in
+  if SL.Variable.equal ptr SL.Variable.nil then [f] (* free(NULL) is a no-op *)
+  else try
+    let free_aux f =
+      Formula.remove_spatial_from ptr f
+      |> Formula.add_atom (Freed ptr)
+    in
+    Materialization.materialize ptr f
+    |> List.map free_aux
+  (* If ptr cannot be materialized, this represents invalid free. *)
+  with Bug (Invalid_deref (v, f), pos) -> raise @@ Bug (Invalid_free (v, f), pos)

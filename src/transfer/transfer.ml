@@ -1,213 +1,94 @@
+(* Basic transfer functions. *)
+
 open Astral
 
-(** This module implements the transfer function for most of the basic
-    instructions defined in [Instruction_type] *)
+open Cil_types
 
-(** transfer function for [var = var;] *)
-let assign (lhs : Formula.var) (rhs : Formula.var) (formula : Formula.t) :
-    Formula.t =
-  formula |> Formula.substitute_by_fresh lhs |> Formula.add_eq lhs rhs
+open AbstractEvaluation
 
-(** transfer function for [var->field = var;] *)
-let assign_lhs_field (lhs : Formula.var) (lhs_field : Types.field_type)
-    (rhs : Formula.var) (formula : Formula.t) : Formula.t =
-  Formula.change_pto_target lhs lhs_field rhs formula
+let var = GlobalInfo.varinfo_to_var
 
-(** transfer function for [*var = var;] *)
-let assign_lhs_deref (lhs : Formula.var) (rhs : Formula.var)
-    (formula : Formula.t) : Formula.t =
-  Formula.get_ref_opt lhs formula |> function
-  | Some lhs_target ->
-      (* stack pointer *)
-      assign lhs_target rhs formula |> Formula.update_ref lhs lhs_target
-  | None ->
-      (* regular pointer to integer *)
-      Formula.assert_allocated lhs formula;
-      formula
+(** Helper functions *)
 
-(** Materialization *)
+let substitute_in_value ~var ~by = function
+  | SymbolicLocation loc ->
+    SymbolicLocation (if SL.Variable.equal loc var then by else loc)
+  | Expression e ->
+    let var = SL.Variable.to_smt_var var in
+    let by = SL.Variable.to_smt by in
+    Expression (SMT.substitute e ~var ~by)
 
-(** transforms [formula] so that [var] is a part of a points-to atom, not a list
-    segment, multiple formulas can be produced, representing different lengths
-    of [ls] (1, 2+) *)
-let rec materialize (var : Formula.var) (f : Formula.t) : Formula.t list =
-  let open Formula in
-  let open Common in
-  let fresh_var = mk_fresh_var_from var in
-  let f = make_var_explicit_src var f in
-  let old_atom = get_spatial_atom_from var f in
-  let f = f |> remove_atom old_atom in
+(** Add the constraint [x = value] to [f]. *)
+let add_value_eq x value f = match value with
+  | SymbolicLocation loc -> Formula.add_eq x loc f
+  | Expression e ->
+    Formula.add_pure_constraint f @@ SMT.mk_eq [SL.Variable.to_smt x; e]
 
-  match old_atom with
-  | PointsTo _ -> [ add_atom old_atom f ]
-  (* ls has minimum length greater than zero -> just decrement and split off PointsTo *)
-  | LS ls when ls.min_len > 0 ->
-      [
-        f
-        |> add_atom (PointsTo (var, LS_t (ls.info, fresh_var)))
-        |> add_atom @@ mk_ls ls.info fresh_var ls.next (ls.min_len - 1);
-      ]
-  (* ls has minimum length equal to zero -> case split to 0 and 1+ *)
-  | LS ls ->
-      (* case where ls has length 1+ *)
-      (f
-      |> add_atom (PointsTo (var, LS_t (ls.info, fresh_var)))
-      |> add_atom @@ mk_ls ls.info fresh_var ls.next 0)
-      (* cases where ls has length 0 *)
-      :: (f |> add_eq ls.first ls.next |> materialize var)
-  (* cases where DLS has minimum length of at least one *)
-  | DLS dls when dls.min_len > 0 && SL.Variable.equal var dls.first ->
-      [
-        f
-        |> add_atom (PointsTo (var, DLS_t (dls.info, fresh_var, dls.prev)))
-        |> add_atom
-           @@ mk_dls dls.info fresh_var dls.last var dls.next (dls.min_len - 1);
-      ]
-  | DLS dls when dls.min_len > 0 && SL.Variable.equal var dls.last ->
-      [
-        f
-        |> add_atom (PointsTo (var, DLS_t (dls.info, dls.next, fresh_var)))
-        |> add_atom
-           @@ mk_dls dls.info dls.first fresh_var dls.prev var (dls.min_len - 1);
-      ]
-  (* cases where DLS has minimum length of zero -> case split *)
-  | DLS dls when SL.Variable.equal var dls.first ->
-      (* length 1+ case *)
-      (f
-      |> add_atom (PointsTo (var, DLS_t (dls.info, fresh_var, dls.prev)))
-      |> add_atom @@ mk_dls dls.info fresh_var dls.last var dls.next 0)
-      (* length 0 cases *)
-      :: (f |> add_eq dls.first dls.next |> add_eq dls.last dls.prev
-        |> materialize var)
-  | DLS dls when SL.Variable.equal var dls.last ->
-      (f
-      |> add_atom (PointsTo (var, DLS_t (dls.info, dls.next, fresh_var)))
-      |> add_atom @@ mk_dls dls.info dls.first fresh_var dls.prev var 0)
-      :: (f |> add_eq dls.first dls.next |> add_eq dls.last dls.prev
-        |> materialize var)
-  (* case where NLS has minimum length of at least one *)
-  | NLS nls when nls.min_len > 0 ->
-      (* materalization of NLS produces a LS_0+ from fresh_var to `nls.next` *)
-      let fresh_ls = SL.Variable.mk_fresh "fresh" Sort.loc_ls in
-      [
-        f
-        |> add_atom (PointsTo (var, NLS_t (nls.info, fresh_var, fresh_ls)))
-        |> add_atom @@ mk_ls nls.info.sll_info fresh_ls nls.next 0
-        |> add_atom
-           @@ mk_nls nls.info fresh_var nls.top nls.next (nls.min_len - 1);
-      ]
-  (* case where NLS has minimum length == 0 *)
-  | NLS nls ->
-      let fresh_ls = SL.Variable.mk_fresh "fresh" Sort.loc_ls in
-      (* length 1+ case *)
-      (f
-      |> add_atom (PointsTo (var, NLS_t (nls.info, fresh_var, fresh_ls)))
-      |> add_atom @@ mk_ls nls.info.sll_info fresh_ls nls.next 0
-      |> add_atom @@ mk_nls nls.info fresh_var nls.top nls.next 0)
-      (* length 0 cases *)
-      :: (f |> add_eq nls.first nls.top |> materialize var)
-  | Predicate (name, xs) ->
-      Config.Self.debug "Unfolding predicate %s(%s)" name
-        (SL.Variable.show_list xs);
-      let res =
-        GlobalSID.cases name (List.map SL.Term.of_var xs)
-        |> List.map (fun case -> SL.mk_star [ Astral_query.convert f; case ])
-        |> List.map Astral2Seal.convert
-        |> List.map List.hd (* TODO *)
-        |> List.filter Astral_query.check_sat
-      in
-      assert (not @@ List.is_empty res);
-      res
-  | _ -> assert false
+let value_to_var field value f =
+  match value with
+  | SymbolicLocation loc -> (loc, f)
+  | Expression _ ->
+    let open MemoryModel in
+    let name = field.fname in
+    let sort = Field.get_sort @@ Encoding.field field in
+    let x = SL.Variable.mk_fresh name sort in
+    (x, add_value_eq x value f)
 
-(** transfer function for function calls *)
-let call (lhs_sort : SL.Sort.t) (lhs_orig : Cil_types.lval option)
-    (func : Cil_types.varinfo) (args : Formula.var list)
-    (orig_args : Cil_types.exp list) (formula : Formula.t) :
-    Formula.t list * Formula.var list =
-  let get_allocation (init_vars_to_null : bool) =
-    let lhs = SL.Variable.mk_fresh "func_ret" lhs_sort in
-    Format.printf "Created %s in get_allocation" (SL.Variable.show lhs);
-    let pto =
-      let fresh_from_lhs () =
-        if init_vars_to_null then Formula.nil
-        else SL.Variable.mk_fresh "fresh" lhs_sort
-      in
-      let lhs_orig = Option.get lhs_orig in
-      let typ =
-        match (Ast_types.unroll_deep @@ Cil.typeOfLval lhs_orig).tnode with
-        | TPtr { tnode = TComp structure; _ } ->
-            Option.some @@ Types.get_struct_type structure
-        | _ -> None
-      in
-      match typ with
-      | Some (Sll info)
-        when lhs_sort = SL_builtins.loc_ls || lhs_sort = SL.Sort.loc_nil ->
-          Formula.PointsTo (lhs, LS_t (info, fresh_from_lhs ()))
-      | Some (Dll info) when lhs_sort = SL_builtins.loc_dls ->
-          Formula.PointsTo
-            (lhs, DLS_t (info, fresh_from_lhs (), fresh_from_lhs ()))
-      | Some (Nl info) when lhs_sort = SL_builtins.loc_nls ->
-          Formula.PointsTo
-            ( lhs,
-              NLS_t
-                ( info,
-                  fresh_from_lhs (),
-                  SL.Variable.mk_fresh "fresh" Sort.loc_ls ) )
-      | Some (Struct _) | None ->
-          let fields =
-            Types.get_struct_def lhs_sort |> MemoryModel.StructDef.get_fields
-          in
-          let names = List.map MemoryModel.Field.show fields in
-          let vars =
-            if init_vars_to_null then List.map (fun _ -> Formula.nil) fields
-            else
-              List.map MemoryModel.Field.get_sort fields
-              |> List.map (SL.Variable.mk_fresh (SL.Variable.get_name lhs))
-          in
-          Formula.PointsTo (lhs, Generic (List.combine names vars))
-      | _ -> Config.Self.fatal ~current:true "Type of allocation does not match"
-    in
-    let allocation = formula |> Formula.add_atom pto in
-    if Config.Svcomp_mode.get () then ([ allocation ], [ lhs ])
-    else
-      ( [
-          (* success *)
-          allocation;
-          (* failure *)
-          formula
-          |> Formula.substitute_by_fresh lhs
-          |> Formula.add_eq lhs Formula.nil;
-        ],
-        [ lhs; lhs ] )
+(** Basic instructions *)
+
+(** [var := value] *)
+let store_var var value f =
+  let v = GlobalInfo.varinfo_to_var var in
+  let f, old = Formula.substitute_by_fresh v f in
+  let value = substitute_in_value value ~var:v ~by:old in
+  let f = add_value_eq v value f in
+  match value with
+  | Expression _ -> f
+  | SymbolicLocation _ -> Void_cast.apply v (Some var.vtype) f
+
+(** [e->field := value] *)
+let store_field e field value f =
+  let src = match convert f e with
+    | Some (SymbolicLocation src) -> src
+    | _ -> Common.unsupported "Store through %a" Cil_printer.pp_exp e
   in
+  let target, f' = value_to_var field value f in
+  Formula.change_pto_target src field target f'
 
-  let lhs_ctype = Option.map Cil.typeOfLval lhs_orig in
+let store (lhs : lval) value f =
+  match lhs with
+  | Var v, NoOffset -> store_var v value f
+  | Mem e, Field (field, NoOffset) -> store_field e field value f
+  | _ -> Common.unsupported "Complex lhs assignment: %a" Cil_printer.pp_lval lhs
 
-  match (func.vname, args, orig_args) with
-  | "malloc", _, [size] -> Allocation.malloc formula size lhs_ctype
-  | "calloc", _, _ -> Common.unsupported "calloc"
-  | "free", [ src ], _ -> (
-      try
-        formula |> materialize src
-        |> List.map (Formula.remove_spatial_from src)
-        |> List.map (Formula.add_atom @@ Formula.Freed src)
-        |> List.map (fun f -> (f, Formula.nil))
-        |> List.split
-      with
-      | Formula.Bug (Invalid_deref (var, formula), pos) ->
-          raise @@ Formula.Bug (Invalid_free (var, formula), pos)
-      | e -> raise e)
-  | ("assert" | "__FC_assert") , _, _ when Config.Specification.check_assertions () ->
-      let pos, _ = Current_loc.get () in
-      raise @@ Formula.Bug (Assertion_failure, pos)
-  | "reach_error", _, _
-        when Config.(Specification.check_assertions () && Svcomp_mode.get ()) ->
-      let pos, _ = Current_loc.get () in
-      raise @@ Formula.Bug (Assertion_failure, pos)
-  | "__VERIFIER_nondet_int", _, _ -> ([ formula ], [ Formula.nondet ])
-  | "__VERIFIER_print_state", _, _ ->
-      Config.Self.result ~current:true "\027[36m%a\027[0m" Formula.pp_formula
-        formula;
-      ([ formula ], [ Formula.nil ])
-  | _, args, _ -> Func_call.func_call args func formula lhs_ctype
+
+(** Apply [lhs] := [value] on the formula [f].
+let store (lhs : lval) value f =
+  let open ExpressionEvaluation in
+  match lhs with
+  | Var v, NoOffset ->
+    let old = Common.mk_fresh_var_from (var v) in
+    let f = Formula.substitute f ~var:(var v) ~by:old in
+    (match value with
+    | SymbolicLocation loc ->
+      let loc = if SL.Variable.equal loc (var v) then old else loc in
+      Formula.add_eq (var v) loc f
+      |> Void_cast.apply (var v) (Some v.vtype)
+    | Expression e ->
+      let term x = SL.Variable.to_smt x in
+      let e = SMT.substitute e ~var:(SL.Variable.to_smt_var @@ var v) ~by:(term old) in
+      Formula.add_pure_constraint f @@ SMT.mk_eq [term @@ var v; e])
+  (* TODO: remove *)
+  | Mem _, Field (field, NoOffset) when translate_field field = Types.Data -> f
+  | Mem e, Field (field, NoOffset) ->
+    let src = match ExpressionEvaluation.convert f e with
+      | Some (SymbolicLocation src) -> src
+      | _ -> Common.unsupported "Store through %a" Cil_printer.pp_exp e
+    in
+    match value with
+    | SymbolicLocation loc ->
+      Formula.change_pto_target src (translate_field field) loc f
+    | Expression e ->
+
+  | _ -> Common.unsupported "Complex lhs assignment: %a" Cil_printer.pp_lval lhs
+*)

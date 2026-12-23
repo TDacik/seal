@@ -1,8 +1,18 @@
+(** This module implements the abstraction that turns chains of pointer atoms
+    into list predicates *)
+
+open Cil_datatype
+
 open Astral
 open Common
 
-(** This module implements the abstraction that turns chains of pointer atoms
-    into list predicates *)
+let get_list_target_opt (link : [ `Next | `Top]) atom =
+  match (link, Formula.pto_to_list atom) with
+  | `Next, (LS { next; _ } | DLS { next; _ } | NLS { next; _ }) -> Some next
+  | `Top, NLS { top; _ } -> Some top
+  | _ -> None
+
+let get_list_target link atom = Option.get @@ get_list_target_opt link atom
 
 (** checks that [var] is a fresh variable unreachable from the formula *)
 let is_unique_fresh (var : Formula.var) (formula : Formula.t) : bool =
@@ -10,11 +20,11 @@ let is_unique_fresh (var : Formula.var) (formula : Formula.t) : bool =
 
 (* checks that a spatial atom is present in a formula *)
 let is_in_formula (src : Formula.var) (dst : Formula.var)
-    (field : Types.field_type) (formula : Formula.t) : bool =
-  Formula.get_spatial_atom_from_first_opt src formula |> function
+    (link : [ `Next | `Top]) (formula : Formula.t) : bool =
+  match Formula.get_spatial_atom_from_first_opt src formula with
   | Some atom ->
-      Formula.get_target_of_atom field atom |> fun atom_dst ->
-      Formula.is_eq atom_dst dst formula
+    let atom_dst = get_list_target link atom in
+    Formula.is_eq atom_dst dst formula
   | None -> false
 
 (** LS abstraction *)
@@ -35,7 +45,7 @@ let convert_to_ls (formula : Formula.t) : Formula.t =
     | Some second_ls
     (* conditions for abstraction *)
       when (* first_ls must still be in formula *)
-           is_in_formula first_ls.first first_ls.next Types.Next formula
+           is_in_formula first_ls.first first_ls.next `Next formula
            (* middle must be fresh variable, and occur only in these two predicates *)
            && is_unique_fresh first_ls.next formula
            (* src must be different from dst (checked using solver) or dst must be nil *)
@@ -74,7 +84,7 @@ let convert_to_dls ?(allow_prog_var_as_last = false) (formula : Formula.t) :
     | Some second_dls
     (* conditions for abstraction *)
       when (* first_dls must still be in formula *)
-           is_in_formula first_dls.first first_dls.next Types.Next formula
+           is_in_formula first_dls.first first_dls.next `Next formula
            (* Do not include program variables as last parameter of DLS. Needed
               just to produce witnesses that are easier to validate. *)
            && (allow_prog_var_as_last || Common.is_fresh_var second_dls.last)
@@ -118,11 +128,15 @@ let unify_sublists (lhs_source : Formula.var) (rhs_source : Formula.var)
   let lhs = Formula.get_spatial_atom_from lhs_source formula in
   let rhs = Formula.get_spatial_atom_from rhs_source formula in
 
-  let lhs_next = Formula.get_target_of_atom Types.Next lhs in
-  let rhs_next = Formula.get_target_of_atom Types.Next rhs in
+  let lhs_next = get_list_target `Next lhs in
+  let rhs_next = get_list_target `Next rhs in
 
-  let lhs_target = Formula.get_spatial_target_opt lhs_next Types.Next formula in
-  let rhs_target = Formula.get_spatial_target_opt rhs_next Types.Next formula in
+  let lhs_target =
+    Option.bind (get_list_target_opt `Next) @@ Formula.get_spatial_atom_from_opt lhs_next formula
+  in
+  let rhs_target =
+    Option.bind (get_list_target_opt `Next) @@ Formula.get_spatial_atom_from_opt rhs_next formula
+  in
 
   let ( = ) x y = Formula.is_eq x y formula in
   let uf x = is_unique_fresh x formula in
@@ -173,7 +187,7 @@ let convert_to_nls (formula : Formula.t) : Formula.t =
     | Some second_nls
     (* conditions for abstraction *)
       when (* first_nls must still be in formula *)
-           is_in_formula first_nls.first first_nls.top Types.Top formula
+           is_in_formula first_nls.first first_nls.top `Top formula
            (* middle must be fresh variable, and occur only in these two predicates *)
            && is_unique_fresh first_nls.top formula
            (* src must be different from dst (checked using solver) or dst must be nil *)
@@ -200,7 +214,9 @@ let convert_to_nls (formula : Formula.t) : Formula.t =
 
 let value_abstraction =
   List.filter (function
-    | Formula.IntEq (var, value) when abs value > abs @@ Config.Max_int_value.get () -> false
+    (* TODO:
+    | Formula.IntEq (var, value) when abs value > abs @@ Config.Max_int_value.get () -> false*)
+    | Formula.PureConstraint _ -> false
     | _ -> true
   )
 

@@ -40,12 +40,14 @@ let print_type_heuristic_on_field (fmt : Format.formatter)
   let result =
     match loc with
     | Printer_tag.PLval (_, _, (_, Field (field, _))) -> (
-        match Types.get_field_type field with
-        | Next -> Some "next"
-        | Prev -> Some "prev"
-        | Top -> Some "top"
-        | Other field -> Some ("other: " ^ field)
-        | Data -> Some "data")
+        let is = Cil_datatype.Fieldinfo.equal field in
+        match Types.get_struct_type field.fcomp with
+        | Sll { next_field; _ } when is next_field -> Some "next"
+        | Dll { next_field; _ } when is next_field -> Some "next"
+        | Dll { prev_field; _ } when is prev_field -> Some "prev"
+        | Nl { top_field; _ } when is top_field -> Some "top"
+        | Nl { down_field; _ } when is down_field -> Some "next"
+        | _ -> Some ("other: " ^ field.fname))
     | _ -> None
   in
   Option.iter (Format.pp_print_string fmt) result

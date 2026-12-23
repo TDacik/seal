@@ -28,20 +28,21 @@ let init ~backend ~encoding ~dump_queries () =
 let is_unconstrained var formula =
   Common.is_fresh_var var && Formula.count_relevant_occurences var formula == 1
 
-let[@warning "-8"] convert f =
+let[@warning "-8"] convert f = failwith "TODO"
+(*
   let v = SL.Term.of_var in
   let map_atom = function
     | Eq vars when List.exists (SL.Variable.equal Formula.nondet) vars -> SL.emp
     | Eq vars -> SL.mk_eq (List.map v vars)
     | Distinct (lhs, rhs) -> SL.mk_distinct2 (v lhs) (v rhs)
     | Freed var -> SL_builtins.mk_freed (v var)
-    | PointsTo (src, LS_t (_, next)) ->
+    | PointsTo (src, LS_t (_, next), _) ->
         SL_builtins.mk_pto_ls (v src) ~next:(v next)
-    | PointsTo (src, DLS_t (_, next, prev)) ->
+    | PointsTo (src, DLS_t (_, next, prev), _) ->
         SL_builtins.mk_pto_dls (v src) ~next:(v next) ~prev:(v prev)
-    | PointsTo (src, NLS_t (_, top, next)) ->
+    | PointsTo (src, NLS_t (_, top, next), _) ->
         SL_builtins.mk_pto_nls (v src) ~top:(v top) ~next:(v next)
-    | PointsTo (src, Generic vars) ->
+    | PointsTo (src, Generic vars, _) ->
         let vars = vars |> List.map snd |> List.map v in
         let struct_def = Types.get_struct_def @@ SL.Variable.get_sort src in
         SL.mk_pto_struct (v src) struct_def vars
@@ -138,9 +139,6 @@ let[@warning "-8"] convert f =
         in
         match nls.min_len with 0 -> nls_0 | 1 -> nls_1 | _ -> nls_2)
     | PureConstraint c -> SL.mk_pure c
-    (* TODO: encode as pointsto or exclude altogether? *)
-    | Ref (src, target) ->
-        let struct_def = Types.get_struct_def @@ SL.Variable.get_sort src in
-        SL.mk_pto_struct (v src) struct_def [ v target ]
   in
   SL.mk_star (List.map map_atom f)
+*)
