@@ -1,6 +1,6 @@
 open Cil_types
 
-let is_match _filename kf line =
+let is_match filename kf line =
   let s, e =
     match kf.fundec with
     | Definition (_, loc) -> loc
@@ -9,10 +9,8 @@ let is_match _filename kf line =
   let start = Filepos.line s in
   let stop = Filepos.line e in
   start <= line && line <= stop && Kernel_function.is_definition kf
-(* Prevent lookup in Frama-c's declarations *)
-(* TODO: handle multiple files
-
-    && Filepath.equal (Filepath.of_string filename) (Filepos.path s)*)
+  (* Prevent lookup in Frama-c's declarations *)
+  && Filepath.equal (Filepath.of_string filename) (Filepos.path s)
 
 let find_kf_by_line filename line : Kernel_function.t option =
   Globals.Functions.fold
@@ -26,7 +24,7 @@ let find_stmt_by_line ?(should_be_loop=false) filename line =
     (match kf.fundec with
      | Definition (fundec, _) ->
        List.find_opt (fun stmt ->
-         (not @@ should_be_loop || Common.is_loop stmt)
+         ((not @@ should_be_loop) || Common.is_loop stmt)
          && Int.equal line (Common.stmt_line stmt)
        ) fundec.sallstmts
      | _ -> None
