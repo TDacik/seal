@@ -60,7 +60,12 @@ let run_function_analysis (func : Kernel_function.t) (formula : Formula.t) :
 let get_result_state (func : Kernel_function.t) (formula : Formula.t) :
     Formula.state =
   Hashtbl.find_opt summaries (func, formula) |> function
-  | Some result -> result
+  | Some result ->
+      (* Existential variables or reused summary must be refreshed. *)
+      List.map (fun f ->
+        let fresh = Formula.get_fresh_vars f in
+        Simplification.convert_vars_to_fresh fresh f
+      ) result
   | None ->
       let result_state = run_function_analysis func formula in
       Hashtbl.add summaries (func, formula) result_state;

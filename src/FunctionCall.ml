@@ -56,6 +56,31 @@ let return_to_caller kf lhs f =
     let vs = eval_return_value f e in
     List.concat_map (fun v -> store_returned_value lhs v f) vs
 
+let split_frame params f =
+  let module VarSet = SL.Variable.Set in
+  let vars atom =
+    List.filter (fun x -> not @@ SL.Variable.is_nil x) @@ Formula.get_vars [atom]
+  in
+  let rec compute reached rest frame =
+    let is_connected atom =
+      List.exists (fun x -> VarSet.mem x reached) @@ vars atom
+    in
+    match List.partition is_connected frame with
+    | [], frame -> frame, rest
+    | connected, frame ->
+      let new_vars = VarSet.of_list @@ List.concat_map vars connected in
+      compute (VarSet.union reached new_vars) (connected @ rest) frame
+  in
+  let globals = List.filter GlobalInfo.is_global @@ Formula.get_vars f in
+  compute (VarSet.of_list (params @ globals)) [] f
+
+(** For each local variable whose address is taken, add a pointer
+    representing this address.
+let add_stack_pointers kf formula =
+
+  List.fold_left (fun f var ->
+*)
+
 (** Interpret function on a single input.
 
     To decrease the number of existential variables, we apply abstraction
@@ -67,8 +92,11 @@ let interpret_one lhs kf formals args formula =
     | `None | `Synthesis -> f
     | `Builtin -> Abstraction.apply f
   in
-  List.fold_left2 (bind_parameter kf) formula formals args
-  |> Func_call.get_result_state kf
+  let bound = List.fold_left2 (bind_parameter kf) formula formals args in
+  let frame, input = split_frame formals bound in
+  (*|> add_stack_pointers kf*)
+  Func_call.get_result_state kf input
+  |> List.map (fun result -> result @ frame)
   |> List.concat_map (return_to_caller kf lhs)
   |> List.map (forget_callee_variables kf)
   |> List.map Simplification.remove_irrelevant_atoms
